@@ -1,0 +1,20 @@
+# Changelog — Aria AI
+
+## Unreleased — Aria AI Architecture Upgrade
+
+### Audit Decisions (Preserved for Compatibility & Safety)
+- **Package ID & Signing Configs preserved:** Kept `applicationId = "com.aistudio.aegisai.vkrxmq"`, `namespace = "com.example"`, and existing `signingConfigs` intact. `app/google-services.json` is connected to Firebase project `methodical-mark-458215-v4` (its secondary `com.ariaai.four` entry does not carry this environment's `debug.keystore` SHA-1), so switching package ID without matching keystore/SHA-1/App Check authorization would break Firebase AI Logic.
+- **On-device storage preserved (no Google Sign-In re-added):** Kept Google Sign-In and Firestore client sync disabled following the prior request to remove Google Sign-In. All chats, memories, tasks, notes, and custom protocols remain on-device in Room SQLite (`aegis_ai_local.db`) and Jetpack DataStore (`aegis_local_prefs`).
+- **Explicit non-destructive Room migration:** Upgraded database version `1 -> 2` using `AegisDatabase.MIGRATION_1_2` (no `fallbackToDestructiveMigration`), preserving all existing v1 rows verbatim while adding the `notes` table and its composite index.
+
+### Added
+- **Home Dashboard (`HomeScreen`):** Dynamic live clock and date, animated `HolographicCore` orb reacting to voice RMS, personalized time-of-day greeting in Bengali/English, 6 quick action tiles, live coarse-location Open-Meteo weather card, pinnable Favorite Android Apps carousel, Voice Assistant & Neural Modes status shortcuts, and Tasks/Memory/Notes live counts.
+- **Camera Vision (`VisionScreen`):** Live CameraX `PreviewView` and `ImageCapture`, front/rear lens flip, camera flash toggle, zero-permission Photo Picker gallery input, 4 analysis modes (`Describe`, `Read Text (OCR)`, `Document`, `Screenshot`), custom prompt field, streaming Gemini output, and Copy/Share/Speak/Open-in-Chat actions.
+- **Live Voice Assistant (`VoiceAssistantScreen` & `AriaVoiceForegroundService`):** Foreground microphone service (`foregroundServiceType="microphone"`) with persistent notification and real `Pause`, `Resume`, and `Stop` controls, barge-in interruption, and optional foreground wake-word gate (`"Hello Aria"` / `"হ্যালো আরিয়া"`) with transparent Android OS limitation disclosure.
+- **Phone Control & App Launcher (`PhoneControlScreen`, `FlashlightController`, `InstalledAppsProvider`):** Hardware-confirmed `CameraManager` torch toggle via `TorchCallback`, official Android settings/calculator/maps/browser/camera/alarm/notification-access/file-picker/share launchers, live battery/RAM/storage card, and searchable installed apps list (via scoped `MAIN`/`LAUNCHER` query — no `QUERY_ALL_PACKAGES`) with home-screen favorite pinning.
+- **AI Tools Hub (`ToolsScreen`):** Shortcuts to all Aria AI modules plus interactive bottom sheets for **Gemini Image Generation** (`gemini-nano-banana-2.1` via Firebase AI Logic with 60s timeout, aspect ratio selector, PNG sharing, and real error reporting), **Multilingual Translator**, **Text Summarizer**, and **Web Search**.
+- **Document Understanding:** SAF `OpenDocument` picker supporting PDF (inline binary up to 18 MB) and text/markdown/CSV/JSON/code files (up to 40,000 characters), attached and rendered directly in the chat composer and sent to Gemini via Firebase AI Logic.
+- **Notes Vault & Search:** Added third `Notes` segment (`NoteEntity`, CRUD, pin toggle) and live search bar to `VaultScreen`, plus SQLite thread/message search inside `ThreadsBottomSheet`.
+- **Firebase & System Diagnostics:** Added live status card in `SystemScreen` reporting `FirebaseApp` initialization, project ID, preserved `applicationId`, masked Firebase App ID, and Room DB v2 migration status.
+- **Verification & CI:** Added Robolectric Room `MIGRATION_1_2` / DAO / wake-word & directive parser tests (`AriaDatabaseMigrationTest.kt`) and GitHub Actions workflow (`.github/workflows/android-build.yml`).
+- **Branding:** Updated launcher name and workspace metadata (`strings.xml`, `settings.gradle.kts`, `metadata.json`) and UI branding to **Aria AI / ARIA AI / আরিয়া**.

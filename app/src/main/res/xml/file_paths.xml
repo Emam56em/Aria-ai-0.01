@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path
+        name="vision_captures"
+        path="vision_captures/" />
+    <cache-path
+        name="shared_images"
+        path="shared_images/" />
+</paths>
