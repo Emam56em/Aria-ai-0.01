@@ -22,6 +22,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Aria AI"
+rootProject.name = "Aegis AI"
 
 include(":app")

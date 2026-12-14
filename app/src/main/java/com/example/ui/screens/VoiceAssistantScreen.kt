@@ -59,12 +59,12 @@ fun VoiceAssistantScreen(
     orbState: CoreOrbState,
     amplitude: Float,
     serviceMode: VoiceServiceMode,
-    wakeWordEnabled: Boolean,
     isSpeaking: Boolean,
     isSynthesizing: Boolean,
     partialTranscript: String,
     lastUserTranscript: String,
     lastAssistantReply: String,
+    aiError: String? = null,
     voiceProfile: VoiceProfile,
     voiceEmotion: VoiceEmotion,
     onBack: () -> Unit,
@@ -74,20 +74,23 @@ fun VoiceAssistantScreen(
     onStopContinuous: () -> Unit,
     onInterruptAndListen: () -> Unit,
     onSingleTapOrb: () -> Unit,
-    onToggleWakeWord: (Boolean) -> Unit,
     onOpenVoiceStudio: () -> Unit,
+    onDismissError: () -> Unit = {},
+    geminiLiveActive: Boolean = false,
+    geminiLiveConnecting: Boolean = false,
+    geminiLiveStatus: String = "",
+    geminiLiveInput: String = "",
+    geminiLiveOutput: String = "",
+    onStartGeminiLive: () -> Unit = {},
+    onStopGeminiLive: () -> Unit = {},
 ) {
     BackHandler(onBack = onBack)
     val extended = AegisTheme.extended
 
     val modeHeadline = when {
-        orbState == CoreOrbState.LISTENING -> if (wakeWordEnabled && serviceMode == VoiceServiceMode.LISTENING) {
-            AegisCopy.t(language, "\"হ্যালো আরিয়া\" বলুন বা নির্দেশ দিন…", "Listening for \"Hello Aria\"…")
-        } else {
-            AegisCopy.t(language, "মনোযোগ দিয়ে শুনছি…", "Listening carefully…")
-        }
+        orbState == CoreOrbState.LISTENING -> AegisCopy.t(language, "মনোযোগ দিয়ে শুনছি…", "Listening carefully…")
         isSynthesizing -> AegisCopy.t(language, "কণ্ঠস্বর প্রস্তুত হচ্ছে…", "Synthesizing voice…")
-        isSpeaking -> AegisCopy.t(language, "আরিয়া কথা বলছে", "Aria is speaking")
+        isSpeaking -> AegisCopy.t(language, "এজিস কথা বলছে", "Aegis is speaking")
         orbState == CoreOrbState.THINKING || orbState == CoreOrbState.STREAMING ->
             AegisCopy.t(language, "উত্তর ভাবছি…", "Thinking…")
         serviceMode == VoiceServiceMode.PAUSED -> AegisCopy.t(language, "লিসেনিং বিরতিতে আছে", "Listening paused")
@@ -204,6 +207,45 @@ fun VoiceAssistantScreen(
                 }
             }
 
+            if (!aiError.isNullOrBlank()) {
+                AegisGlassCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("voice_error_card"),
+                    accentBorder = extended.crimson.copy(alpha = 0.6f),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = AegisCopy.t(language, "লাইভ ভয়েস ত্রুটি", "LIVE VOICE ERROR"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = extended.crimson,
+                        )
+                        Text(
+                            text = aiError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = onDismissError,
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text(AegisCopy.t(language, "বন্ধ করুন", "Dismiss"))
+                            }
+                            FilledTonalButton(
+                                onClick = onOpenVoiceStudio,
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text(AegisCopy.t(language, "সেটিংস ও ডায়াগনস্টিক", "Diagnostics"))
+                            }
+                        }
+                    }
+                }
+            }
+
             // Genuine Start / Pause / Resume / Stop foreground controls
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -277,6 +319,104 @@ fun VoiceAssistantScreen(
                 }
             }
 
+            // Gemini Live Full-Duplex Barge-In Audio Session (user-initiated)
+            AegisGlassCard(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("voice_gemini_live_card"),
+                accentBorder = if (geminiLiveActive) extended.cyanGlow else extended.violetHairline,
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "GEMINI LIVE • FULL-DUPLEX AUDIO",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (geminiLiveActive) extended.cyanGlow else extended.violetBright,
+                            )
+                            Text(
+                                text = geminiLiveStatus.ifBlank {
+                                    AegisCopy.t(
+                                        language,
+                                        "রিয়েল-টাইম দ্বিমুখী কথা ও তাৎক্ষণিক ব্যার্জ-ইন",
+                                        "Real-time two-way audio with natural barge-in",
+                                    )
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Button(
+                            onClick = {
+                                if (geminiLiveActive || geminiLiveConnecting) {
+                                    onStopGeminiLive()
+                                } else {
+                                    onStartGeminiLive()
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (geminiLiveActive || geminiLiveConnecting) {
+                                    extended.crimsonContainer
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                                contentColor = if (geminiLiveActive || geminiLiveConnecting) {
+                                    extended.crimson
+                                } else {
+                                    MaterialTheme.colorScheme.onPrimary
+                                },
+                            ),
+                            modifier = Modifier.testTag("voice_gemini_live_toggle_btn"),
+                        ) {
+                            Text(
+                                text = when {
+                                    geminiLiveConnecting -> AegisCopy.t(language, "সংযুক্ত হচ্ছে…", "Connecting…")
+                                    geminiLiveActive -> AegisCopy.t(language, "বন্ধ করুন", "Stop Live")
+                                    else -> AegisCopy.t(language, "লাইভ শুরু", "Go Live")
+                                },
+                            )
+                        }
+                    }
+
+                    if (geminiLiveInput.isNotBlank() || geminiLiveOutput.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = extended.deepHull.copy(alpha = 0.7f),
+                            border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outline),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (geminiLiveInput.isNotBlank()) {
+                                    Text(
+                                        text = "${AegisCopy.t(language, "আপনি", "You")}: $geminiLiveInput",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                                if (geminiLiveOutput.isNotBlank()) {
+                                    Text(
+                                        text = "Aegis: $geminiLiveOutput",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = extended.violetBright,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Live transcript preview
             if (partialTranscript.isNotBlank() || lastUserTranscript.isNotBlank() || lastAssistantReply.isNotBlank()) {
                 AegisGlassCard(
@@ -310,7 +450,7 @@ fun VoiceAssistantScreen(
                         if (lastAssistantReply.isNotBlank()) {
                             Column {
                                 Text(
-                                    text = "ARIA AI",
+                                    text = "AEGIS AI",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = extended.violetBright,
                                 )
@@ -326,63 +466,33 @@ fun VoiceAssistantScreen(
                 }
             }
 
-            // Wake word switch & honest Android disclosure
+            // User-initiated voice privacy disclosure
             AegisGlassCard(
                 modifier = Modifier.fillMaxWidth(),
                 accentBorder = extended.violetHairline,
             ) {
-                Column(
+                Row(
                     modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.Top,
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = AegisCopy.t(language, "ওয়েক-ওয়ার্ড: \"হ্যালো আরিয়া\"", "Wake word: \"Hello Aria\""),
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = AegisCopy.t(
-                                    language,
-                                    "চালু থাকলে ধারাবাহিক মোডে শুধু \"Hello Aria\" বা \"হ্যালো আরিয়া\" দিয়ে শুরু হলে উত্তর দেবে।",
-                                    "When enabled in continuous mode, Aria only responds to phrases addressed to \"Hello Aria\".",
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Switch(
-                            checked = wakeWordEnabled,
-                            onCheckedChange = onToggleWakeWord,
-                            modifier = Modifier.testTag("voice_wake_word_switch"),
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.Top) {
-                        Icon(
-                            imageVector = Icons.Filled.Info,
-                            contentDescription = null,
-                            tint = extended.gold,
-                            modifier = Modifier
-                                .padding(top = 2.dp)
-                                .size(16.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = AegisCopy.t(
-                                language,
-                                "Android সীমাবদ্ধতা: ধারাবাহিক লিসেনিং একটি স্থায়ী ফোরগ্রাউন্ড নোটিফিকেশনসহ কাজ করে। স্ক্রিন বন্ধ বা ডিপ স্লিপ অবস্থায় সিস্টেম-লেভেল হটওয়ার্ড ডিটেকশন সাধারণ অ্যাপের জন্য Android অনুমোদন করে না।",
-                                "Android limitation: Continuous listening runs with a visible foreground notification. Always-on screen-off hotword detection requires privileged OS DSP access unavailable to regular apps.",
-                            ),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Filled.Info,
+                        contentDescription = null,
+                        tint = extended.gold,
+                        modifier = Modifier
+                            .padding(top = 2.dp)
+                            .size(16.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = AegisCopy.t(
+                            language,
+                            "গোপনীয়তা সুরক্ষা: মাইক্রোফোন শুধুমাত্র আপনি অর্বে ট্যাপ করলে বা ধারাবাহিক সেশন শুরু করলে সক্রিয় হয়। ব্যাকগ্রাউন্ডে কোনো ওয়েক-ওয়ার্ড শোনা হয় না।",
+                            "Privacy guard: Microphone captures audio only when you tap the orb or explicitly start an active voice session with foreground notification. No background wake-word listening runs.",
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
             }
         }

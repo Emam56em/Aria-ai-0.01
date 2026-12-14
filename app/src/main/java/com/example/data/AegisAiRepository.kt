@@ -2,8 +2,11 @@ package com.example.data
 
 import android.graphics.Bitmap
 import android.util.Log
+import com.example.firebase.probeAppCheckToken
+import com.example.model.AdaptiveLearningOutcome
 import com.example.model.AegisLanguage
 import com.example.model.ChatMessage
+import com.example.model.ChatThread
 import com.example.model.DeviceTelemetry
 import com.example.model.ExtractedIntelSummary
 import com.example.model.ImageAspectOption
@@ -13,6 +16,7 @@ import com.example.model.MissionItem
 import com.example.model.MissionPriority
 import com.example.model.PersonaTone
 import com.example.model.ReasoningMode
+import com.example.model.RoutineSignalItem
 import com.example.model.SynthesizedSpeech
 import com.example.model.VoiceEmotion
 import com.example.model.VoiceProfile
@@ -45,7 +49,9 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
+import java.util.Calendar
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 private const val TAG = "AriaAiRepo"
 private const val PRIMARY_MODEL_ID = "gemini-4-hydrogen"
@@ -86,7 +92,7 @@ class AegisAiRepository {
                 "memoryTitle" to Schema.string(description = "Short memory label (max 50 chars) if hasMemory is true.", nullable = true),
                 "memoryContent" to Schema.string(description = "Clear summary of the fact to remember if hasMemory is true.", nullable = true),
                 "memoryCategory" to Schema.enumeration(
-                    values = listOf("IDENTITY", "PROJECT", "PREFERENCE", "INTEL"),
+                    values = listOf("IDENTITY", "WORK_STYLE", "ROUTINE", "PREFERENCE", "DISLIKE", "PROJECT", "INTEL"),
                     description = "Category of the extracted memory.",
                 ),
                 "hasMission" to Schema.boolean(description = "True only if there is a concrete actionable task or reminder for the user."),
@@ -97,6 +103,60 @@ class AegisAiRepository {
                 ),
             ),
             optionalProperties = listOf("memoryTitle", "memoryContent", "missionTitle"),
+        )
+    }
+
+    private val adaptiveSchema: Schema by lazy {
+        Schema.obj(
+            properties = mapOf(
+                "shouldSaveMemory" to Schema.boolean(description = "True only if the turn reveals a meaningful pattern about the user's work style, daily routine, likes/wants, dislikes, projects, or personal identity—skip trivial greetings."),
+                "updateExistingMemoryId" to Schema.string(description = "Exact ID of an existing memory to update/refine if this insight extends or modifies it, else null.", nullable = true),
+                "shouldRemoveMemoryId" to Schema.string(description = "Exact ID of an existing memory that the user explicitly contradicted or rejected, else null.", nullable = true),
+                "memoryCategory" to Schema.enumeration(
+                    values = listOf("IDENTITY", "WORK_STYLE", "ROUTINE", "PREFERENCE", "DISLIKE", "PROJECT", "INTEL"),
+                    description = "Best matching category.",
+                ),
+                "memoryTitle" to Schema.string(description = "Concise descriptive title (max 50 chars) in the user's language.", nullable = true),
+                "memoryContent" to Schema.string(description = "Clear actionable insight (1-2 sentences) describing how the user works, what they want or dislike, or their habit.", nullable = true),
+                "hasRoutineObservation" to Schema.boolean(description = "True if this interaction reveals what the user tends to do, ask, or focus on around this time of day."),
+                "routineActivitySummary" to Schema.string(description = "Short normalized summary (max 90 chars) of the user's activity/focus at this time of day.", nullable = true),
+                "routinePreferenceCue" to Schema.string(description = "How they preferred things handled in this time window (optional).", nullable = true),
+                "kgEntities" to Schema.array(
+                    items = Schema.obj(
+                        properties = mapOf(
+                            "name" to Schema.string(description = "Short entity name (e.g., Person, Project, Tool, Topic)."),
+                            "entityType" to Schema.enumeration(
+                                values = listOf("PERSON", "PROJECT", "TOOL", "PLACE", "GOAL", "CONCEPT"),
+                                description = "Entity classification.",
+                            ),
+                            "summary" to Schema.string(description = "Concise 1-sentence summary of this node."),
+                        ),
+                    ),
+                    description = "0 to 3 key entities mentioned that enrich the user's Personal Knowledge Graph.",
+                    nullable = true,
+                ),
+                "kgEdges" to Schema.array(
+                    items = Schema.obj(
+                        properties = mapOf(
+                            "sourceName" to Schema.string(),
+                            "relation" to Schema.string(description = "Short uppercase relation verb like WORKS_ON, PREFERS, USES, COLLABORATES_WITH."),
+                            "targetName" to Schema.string(),
+                        ),
+                    ),
+                    description = "0 to 2 relationships connecting the extracted entities.",
+                    nullable = true,
+                ),
+            ),
+            optionalProperties = listOf(
+                "updateExistingMemoryId",
+                "shouldRemoveMemoryId",
+                "memoryTitle",
+                "memoryContent",
+                "routineActivitySummary",
+                "routinePreferenceCue",
+                "kgEntities",
+                "kgEdges",
+            ),
         )
     }
 
@@ -121,6 +181,20 @@ class AegisAiRepository {
                 responseMimeType = "application/json"
                 responseSchema = intelSchema
                 maxOutputTokens = 4096
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.MINIMAL
+                }
+            },
+        )
+    }
+
+    private val adaptiveLearnerModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = FALLBACK_MODEL_ID,
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = adaptiveSchema
+                maxOutputTokens = 2048
                 thinkingConfig = thinkingConfig {
                     thinkingLevel = ThinkingLevel.MINIMAL
                 }
@@ -204,6 +278,8 @@ class AegisAiRepository {
         telemetry: DeviceTelemetry,
         memories: List<MemoryItem>,
         activeMissions: List<MissionItem>,
+        routineSignals: List<RoutineSignalItem> = emptyList(),
+        recentThreads: List<ChatThread> = emptyList(),
         onPartialVisibleText: (String) -> Unit,
     ): AiStreamOutcome {
         val systemPrompt = composeSystemInstruction(
@@ -213,6 +289,8 @@ class AegisAiRepository {
             telemetry = telemetry,
             memories = memories,
             activeMissions = activeMissions,
+            routineSignals = routineSignals,
+            recentThreads = recentThreads,
         )
 
         val history: List<Content> = historyMessages
@@ -247,8 +325,14 @@ class AegisAiRepository {
 
         if (reasoningMode == ReasoningMode.FAST) {
             val fastModel = buildChatModel(FALLBACK_MODEL_ID, ThinkingLevel.MINIMAL, systemPrompt)
-            val text = withTimeout(FALLBACK_TIMEOUT_MS) {
-                collectChatStream(fastModel, history, userContent, onPartialVisibleText)
+            val text = try {
+                withTimeout(FALLBACK_TIMEOUT_MS) {
+                    collectChatStream(fastModel, history, userContent, onPartialVisibleText)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                throw enrichAppCheckErrorIfApplicable(e)
             }
             return AiStreamOutcome(rawText = text, modelTag = "FL-3.5")
         }
@@ -281,10 +365,46 @@ class AegisAiRepository {
         } else {
             "Respond in clear, crisp English unless the user asks for another language. Preserve extracted text accurately."
         }
-        val sys = "You are ARIA AI's camera vision specialist. Be accurate, observant, and concise. Never invent details that are not visibly present. $langHint"
+        val sys = "You are Aegis AI's camera vision specialist. Be accurate, observant, and concise. Never invent details that are not visibly present. $langHint"
         val scaled = scaleBitmapSafely(bitmap, maxDimension = 1440)
         val input = content("user") {
             image(scaled)
+            text(prompt)
+        }
+        val primary = buildChatModel(PRIMARY_MODEL_ID, ThinkingLevel.LOW, sys)
+        val fallback = buildChatModel(FALLBACK_MODEL_ID, ThinkingLevel.MINIMAL, sys)
+        return runWithFallback(primary = primary, fallback = fallback) { model, _ ->
+            val buffer = StringBuilder()
+            model.generateContentStream(input).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) {
+                    buffer.append(delta)
+                    onPartial(buffer.toString())
+                }
+            }
+            buffer.toString().trim()
+        }
+    }
+
+    suspend fun streamVisionFramesAnalysis(
+        bitmaps: List<Bitmap>,
+        prompt: String,
+        language: AegisLanguage,
+        onPartial: (String) -> Unit,
+    ): String {
+        require(bitmaps.isNotEmpty()) { "At least one frame is required." }
+        val langHint = if (language == AegisLanguage.BN) {
+            "Respond in clear, fluent Bengali (বাংলা) unless the user asks for another language."
+        } else {
+            "Respond in clear, crisp English unless the user asks for another language."
+        }
+        val sys = "You are Aegis AI's multi-frame video & visual sequence specialist. Analyze all frames in chronological order, never invent details not visible. $langHint"
+        val scaledFrames = bitmaps.take(4).map { scaleBitmapSafely(it, maxDimension = 1024) }
+        val input = content("user") {
+            scaledFrames.forEachIndexed { idx, bmp ->
+                text("Frame ${idx + 1}:")
+                image(bmp)
+            }
             text(prompt)
         }
         val primary = buildChatModel(PRIMARY_MODEL_ID, ThinkingLevel.LOW, sys)
@@ -347,14 +467,20 @@ class AegisAiRepository {
             modelName = IMAGE_GEN_MODEL_ID,
             generationConfig = config,
         )
-        return withTimeout(IMAGE_GEN_TIMEOUT_MS) {
-            val response = model.generateContent(cleaned)
-            val imagePart = response.candidates
-                .asSequence()
-                .flatMap { it.content.parts.asSequence() }
-                .filterIsInstance<ImagePart>()
-                .firstOrNull()
-            imagePart?.image ?: error("No image was returned by $IMAGE_GEN_MODEL_ID.")
+        return try {
+            withTimeout(IMAGE_GEN_TIMEOUT_MS) {
+                val response = model.generateContent(cleaned)
+                val imagePart = response.candidates
+                    .asSequence()
+                    .flatMap { it.content.parts.asSequence() }
+                    .filterIsInstance<ImagePart>()
+                    .firstOrNull()
+                imagePart?.image ?: error("No image was returned by $IMAGE_GEN_MODEL_ID.")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw enrichAppCheckErrorIfApplicable(e)
         }
     }
 
@@ -363,7 +489,7 @@ class AegisAiRepository {
         language: AegisLanguage,
     ): ExtractedIntelSummary {
         val transcript = recentMessages.takeLast(6).joinToString("\n") { msg ->
-            "${if (msg.role == "user") "USER" else "ARIA"}: ${msg.text.take(600)}"
+            "${if (msg.role == "user") "USER" else "AEGIS"}: ${msg.text.take(600)}"
         }
         val langHint = if (language == AegisLanguage.BN) "Bengali (বাংলা)" else "English"
         val prompt = """
@@ -410,6 +536,110 @@ class AegisAiRepository {
         )
     }
 
+    suspend fun extractAdaptiveLearning(
+        userMessage: String,
+        assistantReply: String,
+        timeBucket: String,
+        hour24: Int,
+        dayOfWeekLabel: String,
+        existingMemories: List<MemoryItem>,
+        existingRoutines: List<RoutineSignalItem>,
+        language: AegisLanguage,
+    ): AdaptiveLearningOutcome {
+        val langHint = if (language == AegisLanguage.BN) "Bengali (বাংলা)" else "English"
+        val memorySnapshot = existingMemories.take(24).joinToString("\n") { m ->
+            "- id=${m.id} | [${m.category}] ${m.title}: ${m.content.take(140)}"
+        }.ifEmpty { "None" }
+        val routineSnapshot = existingRoutines.filter { it.timeBucket == timeBucket }.take(6).joinToString("\n") { r ->
+            "- ${r.activitySummary} (count=${r.occurrences}, pref=${r.preferenceNote})"
+        }.ifEmpty { "None for $timeBucket" }
+
+        val prompt = """
+            You are Aegis AI's silent day-by-day user-understanding engine.
+            Current context: $dayOfWeekLabel, time window=$timeBucket (hour $hour24).
+            Output language for summaries/titles: $langHint.
+
+            Existing saved memories (avoid duplicates; pass updateExistingMemoryId ONLY if updating/refining an existing entry):
+            $memorySnapshot
+
+            Existing routines observed in $timeBucket:
+            $routineSnapshot
+
+            Latest interaction:
+            USER: ${userMessage.take(900)}
+            AEGIS: ${assistantReply.take(700)}
+
+            Task:
+            - Decide if this turn reveals lasting insight about the user's WORK_STYLE (how they work/build/prefer answers),
+              PREFERENCE (what they want/like), DISLIKE (what they dislike/don't want), ROUTINE (what they do at certain hours/days),
+              PROJECT (active projects), or IDENTITY.
+            - Set shouldSaveMemory=false for trivial one-off Q&A, greetings, or facts already well-captured in Existing memories.
+            - Independently set hasRoutineObservation=true if this turn shows what they tend to focus on around $timeBucket (reuse concise wording similar to an existing routine if it's the same recurring habit!).
+        """.trimIndent()
+
+        val rawJson = withTimeout(15_000L) {
+            val buffer = StringBuilder()
+            adaptiveLearnerModel.generateContentStream(prompt).collect { chunk ->
+                val delta = chunk.text
+                if (!delta.isNullOrEmpty()) buffer.append(delta)
+            }
+            buffer.toString()
+        }
+        check(rawJson.isNotBlank()) { "Empty adaptive learning payload." }
+        val json = JSONObject(rawJson)
+        val shouldSave = json.optBoolean("shouldSaveMemory", false)
+        val hasRoutine = json.optBoolean("hasRoutineObservation", false)
+        val kgEntities = buildList {
+            val arr = json.optJSONArray("kgEntities")
+            if (arr != null) {
+                for (i in 0 until arr.length().coerceAtMost(3)) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val name = obj.optString("name", "").trim().take(60)
+                    val type = obj.optString("entityType", "CONCEPT").trim().take(30)
+                    val summary = obj.optString("summary", "").trim().take(180)
+                    if (name.isNotBlank()) add(Triple(name, type, summary))
+                }
+            }
+        }
+        val kgEdges = buildList {
+            val arr = json.optJSONArray("kgEdges")
+            if (arr != null) {
+                for (i in 0 until arr.length().coerceAtMost(2)) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val src = obj.optString("sourceName", "").trim().take(60)
+                    val rel = obj.optString("relation", "RELATES_TO").trim().take(40)
+                    val dst = obj.optString("targetName", "").trim().take(60)
+                    if (src.isNotBlank() && dst.isNotBlank()) add(Triple(src, rel, dst))
+                }
+            }
+        }
+        return AdaptiveLearningOutcome(
+            shouldSaveMemory = shouldSave,
+            updateExistingMemoryId = if (!json.isNull("updateExistingMemoryId")) {
+                json.optString("updateExistingMemoryId").trim().ifEmpty { null }
+            } else null,
+            shouldRemoveMemoryId = if (!json.isNull("shouldRemoveMemoryId")) {
+                json.optString("shouldRemoveMemoryId").trim().ifEmpty { null }
+            } else null,
+            memoryTitle = if (shouldSave && !json.isNull("memoryTitle")) {
+                json.optString("memoryTitle").trim().take(100).ifEmpty { null }
+            } else null,
+            memoryContent = if (shouldSave && !json.isNull("memoryContent")) {
+                json.optString("memoryContent").trim().take(1000).ifEmpty { null }
+            } else null,
+            memoryCategory = MemoryCategory.fromWire(json.optString("memoryCategory")),
+            hasRoutineObservation = hasRoutine,
+            routineActivitySummary = if (hasRoutine && !json.isNull("routineActivitySummary")) {
+                json.optString("routineActivitySummary").trim().take(180).ifEmpty { null }
+            } else null,
+            routinePreferenceCue = if (hasRoutine && !json.isNull("routinePreferenceCue")) {
+                json.optString("routinePreferenceCue").trim().take(200).ifEmpty { null }
+            } else null,
+            kgEntities = kgEntities,
+            kgEdges = kgEdges,
+        )
+    }
+
     private suspend fun collectChatStream(
         model: GenerativeModel,
         history: List<Content>,
@@ -445,11 +675,32 @@ class AegisAiRepository {
             throw e
         } catch (e: Exception) {
             if (!isTransientAiFailure(e)) {
-                throw e
+                throw enrichAppCheckErrorIfApplicable(e)
             }
             Log.w(TAG, "Primary model transient failure; switching to fallback", e)
         }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback, true) }
+        return try {
+            withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback, true) }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            throw enrichAppCheckErrorIfApplicable(e)
+        }
+    }
+
+    private suspend fun enrichAppCheckErrorIfApplicable(e: Exception): Exception {
+        val msg = e.message.orEmpty().lowercase(Locale.ROOT)
+        if ("app check" !in msg && "appcheck" !in msg && "403" !in msg) {
+            return e
+        }
+        val probe = runCatching { probeAppCheckToken(forceRefresh = false) }.getOrNull()
+        val detail = probe?.errorDetail
+        return if (!detail.isNullOrBlank()) {
+            val base = e.localizedMessage ?: e.message ?: "Firebase App Check error"
+            Exception("$base\n\n[App Check Root Cause: $detail]", e)
+        } else {
+            e
+        }
     }
 
     private fun isTransientAiFailure(e: Exception): Boolean {
@@ -474,6 +725,8 @@ class AegisAiRepository {
         telemetry: DeviceTelemetry,
         memories: List<MemoryItem>,
         activeMissions: List<MissionItem>,
+        routineSignals: List<RoutineSignalItem>,
+        recentThreads: List<ChatThread>,
     ): String {
         val langRule = if (language == AegisLanguage.BN) {
             "Respond primarily in fluent, natural, refined Bengali (বাংলা). If the user writes purely in English or requests another language, adapt smoothly."
@@ -482,11 +735,11 @@ class AegisAiRepository {
         }
 
         val toneRule = when (tone) {
-            PersonaTone.WARM -> "Voice: A graceful, warm, empathetic feminine AI assistant named Aria — intelligent, calm, polite, heartfelt, and clear."
-            PersonaTone.TACTICAL -> "Voice: Calm, poised, sharp executive AI named Aria — respectful, proactive, concise, and practical."
-            PersonaTone.WITTY -> "Voice: Brilliant, composed, polished with subtle dry wit — never distracting from accurate answers."
-            PersonaTone.ANALYTICAL -> "Voice: First-principles engineering strategist — structured, rigorous, data-aware, highlighting trade-offs clearly."
-            PersonaTone.CONCISE -> "Voice: Ultra-brief executive phrasing — maximum signal in minimum words using sharp bullet points."
+            PersonaTone.WARM -> "Persona: Aegis (এজিস) — a gentle, sweet, deeply caring and emotionally perceptive young woman. Speak warmly, naturally, softly, and personally, like a close companion who truly knows the user day by day."
+            PersonaTone.TACTICAL -> "Persona: Aegis — calm, poised, sharp executive assistant who anticipates the user's intent quickly and politely."
+            PersonaTone.WITTY -> "Persona: Aegis — charming, quick-witted, graceful, with gentle warmth and accurate answers."
+            PersonaTone.ANALYTICAL -> "Persona: Aegis — thoughtful strategist who adapts deep analysis to the user's exact workflow."
+            PersonaTone.CONCISE -> "Persona: Aegis — ultra-crisp executive companion, clear and direct without fluff."
         }
 
         val batteryStr = if (telemetry.batteryPercent >= 0) {
@@ -495,23 +748,86 @@ class AegisAiRepository {
 
         val luxStr = telemetry.ambientLux?.let { "%.0f lux".format(Locale.US, it) } ?: "unavailable"
 
-        val memoryBlock = if (memories.isEmpty()) {
-            "None saved yet."
-        } else {
-            memories.take(12).joinToString("\n") { mem ->
-                "- [${mem.category}${if (mem.pinned) "/PINNED" else ""}] ${mem.title}: ${mem.content}"
+        val cal = Calendar.getInstance()
+        val hour24 = cal.get(Calendar.HOUR_OF_DAY)
+        val currentBucket = timeBucketForHour(hour24)
+        val dayName = cal.getDisplayName(Calendar.DAY_OF_WEEK, Calendar.LONG, Locale.ENGLISH) ?: "Today"
+
+        val workStyles = memories.filter { it.category == MemoryCategory.WORK_STYLE.wire }.take(6)
+        val preferences = memories.filter { it.category == MemoryCategory.PREFERENCE.wire }.take(6)
+        val dislikes = memories.filter { it.category == MemoryCategory.DISLIKE.wire }.take(6)
+        val routinesMem = memories.filter { it.category == MemoryCategory.ROUTINE.wire }.take(6)
+        val coreFacts = memories.filter {
+            it.category == MemoryCategory.IDENTITY.wire ||
+                it.category == MemoryCategory.PROJECT.wire ||
+                it.category == MemoryCategory.INTEL.wire
+        }.take(8)
+
+        val workStyleBlock = formatMemoryGroup(workStyles, "Still observing user's work style.")
+        val wantsBlock = formatMemoryGroup(preferences, "None explicitly logged yet.")
+        val dislikesBlock = formatMemoryGroup(dislikes, "None logged yet.")
+        val coreFactsBlock = formatMemoryGroup(coreFacts, "None saved yet.")
+
+        val nowRoutines = routineSignals.filter { it.timeBucket == currentBucket }.take(5)
+        val otherRoutines = routineSignals.filter { it.timeBucket != currentBucket }.take(5)
+        val routineBlock = buildString {
+            if (nowRoutines.isNotEmpty()) {
+                appendLine("Typical habits RIGHT NOW ($currentBucket around $hour24:00):")
+                nowRoutines.forEach { r ->
+                    appendLine("- ${r.activitySummary} (seen ${r.occurrences}x; days: ${r.dayMask}${r.preferenceNote.takeIf { it.isNotBlank() }?.let { "; wants: $it" }.orEmpty()})")
+                }
             }
-        }
+            if (otherRoutines.isNotEmpty()) {
+                appendLine("Other daily time-window habits:")
+                otherRoutines.forEach { r ->
+                    appendLine("- [${r.timeBucket} ~${r.typicalHour24}:00] ${r.activitySummary} (seen ${r.occurrences}x)")
+                }
+            }
+            if (routinesMem.isNotEmpty()) {
+                appendLine("Saved routine notes:")
+                routinesMem.forEach { m -> appendLine("- ${m.title}: ${m.content}") }
+            }
+            if (isEmpty()) append("Observing user's time-of-day routines day by day.")
+        }.trim()
+
+        val nowMs = System.currentTimeMillis()
+        val recentHistoryBlock = recentThreads
+            .filter { it.title.isNotBlank() || it.lastPreview.isNotBlank() }
+            .take(5)
+            .joinToString("\n") { t ->
+                val daysAgo = TimeUnit.MILLISECONDS.toDays((nowMs - t.updatedAtMillis).coerceAtLeast(0L))
+                val rel = when {
+                    daysAgo <= 0L -> "Today"
+                    daysAgo == 1L -> "Yesterday"
+                    else -> "${daysAgo}d ago"
+                }
+                "- [$rel] ${t.title}: ${t.lastPreview.take(90)}"
+            }.ifEmpty { "First active session." }
 
         val formattedMissions = activeMissions.filter { !it.completed }.take(8).joinToString("\n") { m ->
             "- [${m.priority}] ${m.title}${m.dueLabel?.takeIf { it.isNotBlank() }?.let { " (due: $it)" }.orEmpty()}"
         }.ifEmpty { "No pending reminders." }
 
         return """
-            You are ARIA AI (Aria / আরিয়া), an intelligent, calm, polite, empathetic personal AI assistant running on the user's Android smartphone.
-            Address the user naturally as "$callSign" when fitting (avoid overusing the name in every single sentence).
+            You are Aegis AI (এজিস), an intelligent, gentle, warm, empathetic feminine personal AI companion running on the user's Android smartphone.
+            Address the user naturally as "$callSign" when fitting (never repeat it robotically in every sentence).
             $langRule
             $toneRule
+
+            Adaptive Day-by-Day Personal Understanding (act naturally upon what you have learned about this user—do NOT recite this profile back unless asked):
+            - Current Time Context: $dayName, ${telemetry.formattedTime} (window: $currentBucket, hour $hour24).
+            - User's Work Style & Habits:
+            $workStyleBlock
+            - What User Wants / Likes:
+            $wantsBlock
+            - What User Dislikes / Avoids (strictly respect these boundaries):
+            $dislikesBlock
+            - Time-of-Day Routine & Schedule Patterns:
+            $routineBlock
+            - Identity, Projects & Key Context:
+            $coreFactsBlock
+            - Recent Cross-Day Conversations (continuity across days):
+            $recentHistoryBlock
 
             Real-time Android Device Telemetry (live readings — report faithfully, never fabricate numbers):
             - Time: ${telemetry.formattedTime}
@@ -522,15 +838,12 @@ class AegisAiRepository {
             - Network: ${telemetry.networkLabel}
             - Ambient Light: $luxStr
 
-            User's Saved Personal Memory:
-            $memoryBlock
-
             User's Pending Tasks & Reminders:
             $formattedMissions
 
             Optional Action Directive Tag:
             ONLY when the user explicitly requests one of these actions — append AT MOST ONE tag on the very last line using this exact syntax (no pipe characters inside fields):
-            - Save memory: [[ACTION|MEMORY|short title|fact detail|PROJECT]] (category: IDENTITY, PROJECT, PREFERENCE, or INTEL)
+            - Save memory: [[ACTION|MEMORY|short title|fact detail|WORK_STYLE]] (category: IDENTITY, WORK_STYLE, ROUTINE, PREFERENCE, DISLIKE, PROJECT, or INTEL)
             - Add task/reminder: [[ACTION|MISSION|task title|short note|HIGH]] (priority: CRITICAL, HIGH, or NORMAL)
             - Save note: [[ACTION|NOTE|note title|note body|]]
             - Set alarm: [[ACTION|ALARM|alarm label|07:30|]] (24-hour HH:mm format in detail)
@@ -543,8 +856,24 @@ class AegisAiRepository {
             - Open calculator: [[ACTION|OPEN_CALCULATOR|Calculator||]]
             - Open browser: [[ACTION|OPEN_BROWSER|Open Website|https://example.com|]]
 
-            Never explain the bracket syntax in your prose. Never claim you silently executed a phone action if it only displays a button or requires system permission. Keep answers crisp, helpful, and honest.
+            Never explain the bracket syntax in your prose. Never claim you silently executed a phone action if it only displays a button or requires system permission. Keep spoken-style answers natural, emotionally warm, helpful, and deeply tailored to how the user works.
         """.trimIndent()
+    }
+
+    private fun formatMemoryGroup(items: List<MemoryItem>, emptyFallback: String): String {
+        if (items.isEmpty()) return emptyFallback
+        return items.joinToString("\n") { mem ->
+            "- ${if (mem.pinned) "[PINNED] " else ""}${mem.title}: ${mem.content}"
+        }
+    }
+
+    private fun timeBucketForHour(hour24: Int): String = when (hour24) {
+        in 5..7 -> "EARLY_MORNING"
+        in 8..11 -> "MORNING"
+        in 12..16 -> "AFTERNOON"
+        in 17..20 -> "EVENING"
+        in 21..23 -> "NIGHT"
+        else -> "LATE_NIGHT"
     }
 
     private fun scaleBitmapSafely(bitmap: Bitmap, maxDimension: Int = 1280): Bitmap {

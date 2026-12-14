@@ -1,3 +1,4 @@
 <resources>
-    <string name="app_name">Aria AI</string>
+    <string name="app_name">Aegis AI</string>
+    <string name="accessibility_service_description">Opt-in on-demand screen context assistant for Aegis AI. Reads visible non-password text only when you trigger Screen Analysis.</string>
 </resources>

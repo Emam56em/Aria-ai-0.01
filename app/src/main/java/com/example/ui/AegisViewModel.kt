@@ -7,6 +7,7 @@ import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.provider.OpenableColumns
+import android.speech.SpeechRecognizer
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -17,9 +18,17 @@ import com.example.data.AegisCopy
 import com.example.data.AegisLocalRepository
 import com.example.data.AegisPreferences
 import com.example.data.LocalPrefsSnapshot
+import com.example.ai.AgentOrchestrator
+import com.example.ai.AgentToolBridge
+import com.example.ai.MultiProviderBrain
 import com.example.data.local.ARIA_DB_VERSION
 import com.example.model.AegisLanguage
 import com.example.model.AegisTab
+import com.example.model.AgentRunItem
+import com.example.model.AgentStepItem
+import com.example.model.AiProviderChoice
+import com.example.model.AuditEventItem
+import com.example.model.CapturedNotificationItem
 import com.example.model.ChatMessage
 import com.example.model.ChatThread
 import com.example.model.CoreOrbState
@@ -29,17 +38,24 @@ import com.example.model.FirebaseDiagnostics
 import com.example.model.ImageAspectOption
 import com.example.model.ImageGenUiState
 import com.example.model.InstalledAppInfo
+import com.example.model.KnowledgeEdgeItem
+import com.example.model.KnowledgeEntityItem
 import com.example.model.MemoryCategory
 import com.example.model.MemoryItem
 import com.example.model.MissionItem
 import com.example.model.MissionPriority
 import com.example.model.NoteItem
 import com.example.model.ParsedActionDirective
+import com.example.model.PendingAgentApproval
 import com.example.model.PendingAttachment
+import com.example.model.PermissionHealthSnapshot
 import com.example.model.PersonaTone
+import com.example.model.PluginType
 import com.example.model.ProtocolIconKey
 import com.example.model.ProtocolItem
 import com.example.model.ReasoningMode
+import com.example.model.RoutineSignalItem
+import com.example.model.SandboxPluginItem
 import com.example.model.SynthesizedSpeech
 import com.example.model.TacticalActionType
 import com.example.model.ToolResultUiState
@@ -49,11 +65,21 @@ import com.example.model.VoiceEmotion
 import com.example.model.VoiceProfile
 import com.example.model.VoiceServiceMode
 import com.example.model.WeatherUiState
+import com.example.plugins.PluginExecutionResult
+import com.example.plugins.SandboxPluginEngine
+import com.example.security.EncryptedSecretVault
+import com.example.security.PermissionAuditManager
+import com.example.security.SecretVaultStatus
+import com.example.system.AegisAccessibilityService
+import com.example.system.AegisNotificationListenerService
 import com.example.system.AriaVoiceForegroundService
 import com.example.system.DeviceActionExecutor
 import com.example.system.DeviceTelemetryMonitor
 import com.example.system.FlashlightController
+import com.example.system.GeminiLiveController
 import com.example.system.InstalledAppsProvider
+import com.example.system.MediaIntelligenceHelper
+import com.example.system.PdfToolManager
 import com.example.system.VoiceController
 import com.example.system.WeatherRepository
 import com.google.firebase.FirebaseApp
@@ -77,9 +103,10 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.util.Calendar
 import java.util.Locale
 
-private const val TAG = "AriaViewModel"
+private const val TAG = "AegisViewModel"
 private const val STREAM_STOP_TIMEOUT_MS = 5_000L
 private const val MAX_INLINE_DOC_BYTES = 18 * 1024 * 1024 // 18 MB inline guard
 private const val MAX_TEXT_DOC_CHARS = 40_000
@@ -94,6 +121,13 @@ class AegisViewModel(
     private val voiceController: VoiceController,
     private val weatherRepository: WeatherRepository,
     private val flashlightController: FlashlightController,
+    val secretVault: EncryptedSecretVault = EncryptedSecretVault(appContext),
+    val permissionAudit: PermissionAuditManager = PermissionAuditManager(appContext) { type, target, decision, detail ->
+        localRepo.logAuditEvent(type, target, decision, detail)
+    },
+    private val pluginEngine: SandboxPluginEngine = SandboxPluginEngine(appContext),
+    private val multiBrain: MultiProviderBrain = MultiProviderBrain(aiRepo, secretVault),
+    private val geminiLive: GeminiLiveController = GeminiLiveController(appContext),
 ) : ViewModel() {
 
     private var activeGenerationJob: Job? = null
@@ -105,9 +139,9 @@ class AegisViewModel(
 
     private var lastFailedPrompt: String? = null
     private var lastFailedAttachment: PendingAttachment? = null
-    private val speechCache = object : LinkedHashMap<String, SynthesizedSpeech>(8, 0.75f, true) {
+    private val speechCache = object : LinkedHashMap<String, SynthesizedSpeech>(4, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SynthesizedSpeech>?): Boolean =
-            size > 8
+            size > 4
     }
 
     private val _selectedTab = MutableStateFlow(AegisTab.HOME)
@@ -185,7 +219,13 @@ class AegisViewModel(
     private val _toolTextState = MutableStateFlow<ToolResultUiState>(ToolResultUiState.Idle)
     val toolTextState: StateFlow<ToolResultUiState> = _toolTextState.asStateFlow()
 
-    // Live Voice state
+    private val _appCheckProbeStatus = MutableStateFlow("Not tested yet")
+    val appCheckProbeStatus: StateFlow<String> = _appCheckProbeStatus.asStateFlow()
+
+    private val _isProbingAppCheck = MutableStateFlow(false)
+    val isProbingAppCheck: StateFlow<Boolean> = _isProbingAppCheck.asStateFlow()
+
+    // Live Voice + Gemini Live full-duplex state
     val isListening: StateFlow<Boolean> = voiceController.listening
     val isSynthesizingVoice: StateFlow<Boolean> = voiceController.synthesizing
     val isSpeaking: StateFlow<Boolean> = voiceController.speaking
@@ -193,6 +233,19 @@ class AegisViewModel(
     val voiceAmplitude: StateFlow<Float> = voiceController.amplitude
     val partialTranscript: StateFlow<String> = voiceController.partialTranscript
     val voiceServiceMode: StateFlow<VoiceServiceMode> = AriaVoiceForegroundService.mode
+    val geminiLiveActive: StateFlow<Boolean> = geminiLive.liveActive
+    val geminiLiveConnecting: StateFlow<Boolean> = geminiLive.liveConnecting
+    val geminiLiveStatus: StateFlow<String> = geminiLive.liveStatus
+    val geminiLiveInput: StateFlow<String> = geminiLive.liveInputTranscript
+    val geminiLiveOutput: StateFlow<String> = geminiLive.liveOutputTranscript
+
+    // Security, Agent & Plugin state
+    val pendingApproval: StateFlow<PendingAgentApproval?> = permissionAudit.pendingApproval
+    val permissionHealth: StateFlow<PermissionHealthSnapshot> = permissionAudit.permissionHealth
+    val secretVaultStatus: StateFlow<SecretVaultStatus> = secretVault.status
+
+    private val _agentGoalInputActive = MutableStateFlow(false)
+    val agentGoalInputActive: StateFlow<Boolean> = _agentGoalInputActive.asStateFlow()
 
     val localPrefs: StateFlow<LocalPrefsSnapshot> = preferences.prefsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STREAM_STOP_TIMEOUT_MS), LocalPrefsSnapshot())
@@ -296,6 +349,121 @@ class AegisViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STREAM_STOP_TIMEOUT_MS), DataUiState.Loading)
 
+    val routineSignalsState: StateFlow<DataUiState<List<RoutineSignalItem>>> = localRepo.observeRoutineSignals()
+        .map<List<RoutineSignalItem>, DataUiState<List<RoutineSignalItem>>> { DataUiState.Success(it) }
+        .catch { error ->
+            if (error is CancellationException) throw error
+            emit(DataUiState.Error(error.localizedMessage ?: "Failed to load routines."))
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STREAM_STOP_TIMEOUT_MS), DataUiState.Loading)
+
+    val kgEntitiesState: StateFlow<List<KnowledgeEntityItem>> = localRepo.observeKgEntities()
+        .catch { if (it is CancellationException) throw it else emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STREAM_STOP_TIMEOUT_MS), emptyList())
+
+    val kgEdgesState: StateFlow<List<KnowledgeEdgeItem>> = localRepo.observeKgEdges()
+        .catch { if (it is CancellationException) throw it else emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STREAM_STOP_TIMEOUT_MS), emptyList())
+
+    val agentRunsState: StateFlow<List<AgentRunItem>> = localRepo.observeAgentRuns()
+        .catch { if (it is CancellationException) throw it else emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STREAM_STOP_TIMEOUT_MS), emptyList())
+
+    val auditEventsState: StateFlow<List<AuditEventItem>> = localRepo.observeAuditEvents()
+        .catch { if (it is CancellationException) throw it else emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STREAM_STOP_TIMEOUT_MS), emptyList())
+
+    val pluginsState: StateFlow<List<SandboxPluginItem>> = localRepo.observePlugins()
+        .catch { if (it is CancellationException) throw it else emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STREAM_STOP_TIMEOUT_MS), emptyList())
+
+    val capturedNotificationsState: StateFlow<List<CapturedNotificationItem>> = localRepo.observeCapturedNotifications()
+        .catch { if (it is CancellationException) throw it else emit(emptyList()) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STREAM_STOP_TIMEOUT_MS), emptyList())
+
+    private val agentOrchestrator: AgentOrchestrator by lazy {
+        val bridge = object : AgentToolBridge {
+            override suspend fun executeTool(
+                toolName: String,
+                title: String,
+                detail: String,
+                extra: String,
+                language: AegisLanguage,
+            ): Result<String> {
+                val isBn = language == AegisLanguage.BN
+                return when (toolName) {
+                    "DEVICE_TELEMETRY" -> {
+                        val t = telemetry.value
+                        Result.success(
+                            "Battery ${t.batteryPercent}%, RAM ${t.ramPercent}%, Free ${"%.1f".format(Locale.US, t.storageFreeGb)} GB, ${t.networkLabel}",
+                        )
+                    }
+                    "SET_ALARM" -> Result.success(
+                        withContext(Dispatchers.Main) { DeviceActionExecutor.launchAlarm(appContext, title, detail, isBn) },
+                    )
+                    "START_TIMER" -> Result.success(
+                        withContext(Dispatchers.Main) { DeviceActionExecutor.launchTimer(appContext, title, detail, isBn) },
+                    )
+                    "OPEN_MAPS" -> Result.success(
+                        withContext(Dispatchers.Main) { DeviceActionExecutor.openMaps(appContext, detail.ifBlank { title }, isBn) },
+                    )
+                    "WEB_SEARCH" -> Result.success(
+                        withContext(Dispatchers.Main) { DeviceActionExecutor.launchWebSearch(appContext, detail.ifBlank { title }, isBn) },
+                    )
+                    "DRAFT_EMAIL" -> Result.success(
+                        withContext(Dispatchers.Main) {
+                            DeviceActionExecutor.executeSystemIntent(
+                                appContext,
+                                ParsedActionDirective(TacticalActionType.EMAIL, title, detail, extra),
+                                language,
+                            )
+                        },
+                    )
+                    "DIAL_CALL" -> Result.success(
+                        withContext(Dispatchers.Main) { DeviceActionExecutor.dialPhoneNumber(appContext, detail.ifBlank { title }, isBn) },
+                    )
+                    "SEND_SMS" -> Result.success(
+                        withContext(Dispatchers.Main) { DeviceActionExecutor.composeSms(appContext, extra.ifBlank { title }, detail, isBn) },
+                    )
+                    "ADD_CALENDAR_EVENT" -> Result.success(
+                        withContext(Dispatchers.Main) {
+                            DeviceActionExecutor.insertCalendarEvent(
+                                appContext,
+                                title,
+                                detail,
+                                System.currentTimeMillis() + 3_600_000L,
+                                isBn,
+                            )
+                        },
+                    )
+                    "GENERATE_PDF" -> {
+                        val res = PdfToolManager.generateAndSharePdf(appContext, title, detail.ifBlank { title }, isBn)
+                        res.map { f ->
+                            if (isBn) "PDF তৈরি হয়েছে: ${f.name}" else "PDF generated: ${f.name}"
+                        }
+                    }
+                    "FLASHLIGHT" -> flashlightController.toggle(language)
+                    "RUN_PLUGIN" -> {
+                        val match = pluginsState.value.firstOrNull {
+                            it.enabled && (it.id == extra || it.name.equals(title, ignoreCase = true))
+                        } ?: return Result.failure(IllegalStateException("Matching enabled plugin not found."))
+                        pluginEngine.executePlugin(match, detail, language).map { out ->
+                            when (out) {
+                                is PluginExecutionResult.TextResult -> out.summary
+                                is PluginExecutionResult.PromptMacroResult -> out.expandedPrompt
+                            }
+                        }
+                    }
+                    else -> Result.failure(IllegalArgumentException("Unsupported agent tool: $toolName"))
+                }
+            }
+        }
+        AgentOrchestrator(localRepo = localRepo, permissionAudit = permissionAudit, toolBridge = bridge)
+    }
+
+    val liveAgentSteps: StateFlow<List<AgentStepItem>> get() = agentOrchestrator.liveSteps
+    val isAgentRunning: StateFlow<Boolean> get() = agentOrchestrator.isRunning
+
     val orbState: StateFlow<CoreOrbState> = combine(
         combine(isListening, _isThinking, isSynthesizingVoice) { l, t, synth -> Triple(l, t, synth) },
         combine(_streamingText, isSpeaking, _aiError) { st, sp, err -> Triple(st, sp, err) },
@@ -318,6 +486,18 @@ class AegisViewModel(
         }
         loadInstalledApps()
 
+        // Reliable Android 15 network reconnection: retry weather automatically when connectivity returns.
+        viewModelScope.launch {
+            var wasOnline = telemetry.value.online
+            telemetry.collect { snap ->
+                val justReconnected = !wasOnline && snap.online
+                wasOnline = snap.online
+                if (justReconnected && weatherRepository.hasLocationPermission() && _weatherState.value is WeatherUiState.Error) {
+                    refreshWeather()
+                }
+            }
+        }
+
         // Drive continuous hands-free SpeechRecognizer safely whenever the foreground service is LISTENING.
         viewModelScope.launch {
             voiceServiceMode.collect { mode ->
@@ -327,7 +507,7 @@ class AegisViewModel(
                         continuousRearmJob?.cancel()
                         continuousRearmJob = null
                         if (isListening.value) {
-                            voiceController.stopListening()
+                            voiceController.cancelListening()
                         }
                     }
                 }
@@ -415,7 +595,7 @@ class AegisViewModel(
     fun shareDeviceSummary() {
         val t = telemetry.value
         val summary = buildString {
-            appendLine("ARIA AI — Device Snapshot")
+            appendLine("Aegis AI — Device Snapshot")
             appendLine("Device: ${t.deviceModel} (Android ${t.androidVersion})")
             if (t.batteryPercent >= 0) {
                 appendLine("Battery: ${t.batteryPercent}% (${if (t.charging) "charging" else "discharging"})")
@@ -612,13 +792,13 @@ class AegisViewModel(
     }
 
     fun runTranslate(sourceText: String, targetLanguage: String) {
-        val sys = "You are a precise bilingual translator for ARIA AI. Translate the user's text faithfully and naturally into $targetLanguage. Return only the clean translated text without preamble."
+        val sys = "You are a precise bilingual translator for Aegis AI. Translate the user's text faithfully and naturally into $targetLanguage. Return only the clean translated text without preamble."
         runStreamingTool(sys, sourceText)
     }
 
     fun runSummarize(sourceText: String) {
         val langHint = if (language.value == AegisLanguage.BN) "Bengali (বাংলা)" else "English"
-        val sys = "You are a concise summarization assistant for ARIA AI. Summarize the provided text into clear, accurate bullet points in the same language as the source (default $langHint if mixed). Never invent facts."
+        val sys = "You are a concise summarization assistant for Aegis AI. Summarize the provided text into clear, accurate bullet points in the same language as the source (default $langHint if mixed). Never invent facts."
         runStreamingTool(sys, sourceText)
     }
 
@@ -728,21 +908,15 @@ class AegisViewModel(
     fun stopContinuousListening() {
         continuousRearmJob?.cancel()
         continuousRearmJob = null
-        voiceController.stopListening()
+        voiceController.cancelListening()
         AriaVoiceForegroundService.stop(appContext)
-    }
-
-    fun setWakeWordEnabled(enabled: Boolean) {
-        viewModelScope.launch {
-            preferences.setWakeWordEnabled(enabled)
-        }
     }
 
     fun interruptAndListen() {
         stopSpeaking()
         stopGeneration()
         if (voiceServiceMode.value == VoiceServiceMode.LISTENING) {
-            scheduleContinuousListenCycle(delayMs = 150L)
+            scheduleContinuousListenCycle(delayMs = 180L)
         } else {
             toggleVoiceListening()
         }
@@ -754,21 +928,51 @@ class AegisViewModel(
             delay(delayMs)
             while (voiceServiceMode.value == VoiceServiceMode.LISTENING) {
                 if (!_isThinking.value && !isSpeaking.value && !isSynthesizingVoice.value && !isListening.value && _streamingText.value.isEmpty()) {
+                    // Let speaker audio hardware settle cleanly before opening the microphone.
+                    val sinceSpeechEnd = voiceController.millisSinceSpeechEnded()
+                    if (sinceSpeechEnd < 450L) {
+                        delay(450L - sinceSpeechEnd)
+                        continue
+                    }
                     val lang = language.value
                     voiceController.startListening(
                         language = lang,
                         onFinalResult = { spoken ->
                             handleContinuousTranscript(spoken, lang)
                         },
-                        onError = { _ ->
-                            if (voiceServiceMode.value == VoiceServiceMode.LISTENING) {
-                                scheduleContinuousListenCycle(delayMs = 1_100L)
+                        onError = { errorCode, message ->
+                            if (voiceServiceMode.value != VoiceServiceMode.LISTENING) return@startListening
+                            when (errorCode) {
+                                SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> {
+                                    stopContinuousListening()
+                                    _statusBanner.value = message
+                                }
+                                SpeechRecognizer.ERROR_AUDIO -> {
+                                    pauseContinuousListening()
+                                    _statusBanner.value = message
+                                }
+                                SpeechRecognizer.ERROR_NO_MATCH,
+                                SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
+                                    scheduleContinuousListenCycle(delayMs = 450L)
+                                }
+                                SpeechRecognizer.ERROR_RECOGNIZER_BUSY,
+                                SpeechRecognizer.ERROR_CLIENT -> {
+                                    scheduleContinuousListenCycle(delayMs = 1_500L)
+                                }
+                                SpeechRecognizer.ERROR_NETWORK,
+                                SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
+                                SpeechRecognizer.ERROR_SERVER -> {
+                                    scheduleContinuousListenCycle(delayMs = 2_800L)
+                                }
+                                else -> {
+                                    scheduleContinuousListenCycle(delayMs = 1_500L)
+                                }
                             }
                         },
                     )
                     return@launch
                 }
-                delay(400L)
+                delay(320L)
             }
         }
     }
@@ -776,50 +980,39 @@ class AegisViewModel(
     private fun handleContinuousTranscript(spoken: String, lang: AegisLanguage) {
         val trimmed = spoken.trim()
         if (trimmed.isEmpty()) {
-            scheduleContinuousListenCycle(delayMs = 800L)
+            scheduleContinuousListenCycle(delayMs = 550L)
             return
         }
-        val requireWake = localPrefs.value.wakeWordEnabled
-        val effectiveCommand = if (requireWake) {
-            val extracted = ActionDirectiveParser.extractWakeWordCommand(trimmed)
-            if (extracted == null) {
-                // Phrase didn't address Aria — quietly keep listening
-                scheduleContinuousListenCycle(delayMs = 700L)
-                return
-            }
-            if (extracted.isEmpty()) {
-                _lastUserTranscript.value = trimmed
-                val ack = AegisCopy.t(lang, "হ্যাঁ, বলুন—আমি শুনছি।", "Yes, I'm listening.")
-                _lastAssistantReply.value = ack
-                speakExpressively(ack, "wake_ack_${System.currentTimeMillis()}", rearmContinuous = true)
-                return
-            }
-            extracted
-        } else {
-            trimmed
-        }
-        _lastUserTranscript.value = effectiveCommand
-        sendMessage(promptOverride = effectiveCommand, forceSpeakReply = true, rearmContinuous = true)
+        _lastUserTranscript.value = trimmed
+        sendMessage(promptOverride = trimmed, forceSpeakReply = true, rearmContinuous = true)
     }
 
     fun toggleVoiceListening() {
         if (isSpeaking.value || isSynthesizingVoice.value) {
             stopSpeaking()
+            if (voiceServiceMode.value == VoiceServiceMode.LISTENING) {
+                scheduleContinuousListenCycle(delayMs = 200L)
+            }
             return
         }
         if (isListening.value) {
             voiceController.stopListening()
             return
         }
+        if (voiceServiceMode.value == VoiceServiceMode.LISTENING) {
+            scheduleContinuousListenCycle(delayMs = 120L)
+            return
+        }
         val lang = language.value
         voiceController.startListening(
             language = lang,
             onFinalResult = { spoken ->
+                if (spoken.isBlank()) return@startListening
                 _composerText.value = ""
                 _lastUserTranscript.value = spoken
                 sendMessage(promptOverride = spoken, forceSpeakReply = true)
             },
-            onError = { message ->
+            onError = { _, message ->
                 _statusBanner.value = message
             },
         )
@@ -853,8 +1046,8 @@ class AegisViewModel(
         val callSign = userProfile.value.callSign.ifBlank { AegisCopy.t(lang, "কমান্ডার", "Commander") }
         val sample = AegisCopy.t(
             lang,
-            "হ্যালো $callSign… আমি আরিয়া। তুমি কেমন আছো? যখনই তোমার পাশে একজন বুদ্ধিমান ও আন্তরিক সহায়তাকারী প্রয়োজন হবে, শুধু একবার ডেকো—আমি পুরো মন দিয়ে তোমার সাথেই আছি।",
-            "Hello $callSign… I'm Aria. How are you doing today? Whenever you need a calm, warm voice beside you, just call—I'm right here.",
+            "হ্যালো $callSign… আমি এজিস। তুমি কেমন আছো? যখনই তোমার পাশে একজন বুদ্ধিমান ও আন্তরিক সহায়তাকারী প্রয়োজন হবে, শুধু একবার ডেকো—আমি পুরো মন দিয়ে তোমার সাথেই আছি।",
+            "Hello $callSign… I'm Aegis. How are you doing today? Whenever you need a calm, warm voice beside you, just tap—I'm right here.",
         )
         speakExpressively(text = sample, messageId = "voice_test")
     }
@@ -920,13 +1113,22 @@ class AegisViewModel(
                 voiceController.setSynthesizing(false, messageId)
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Neural voice synthesis failed", e)
+                Log.e(TAG, "Neural voice synthesis failed; falling back to on-device TTS", e)
                 voiceController.setSynthesizing(false, messageId)
-                _statusBanner.value = e.localizedMessage ?: AegisCopy.t(
-                    lang,
-                    "ভয়েস প্লে করা যায়নি। আবার চেষ্টা করুন।",
-                    "Could not generate expressive voice. Please retry.",
+                val spokeOffline = voiceController.speakOfflineFallback(
+                    text = cleaned,
+                    language = lang,
+                    speechRate = prefs.speechRate,
+                    voiceProfile = prefs.voiceProfile,
+                    messageId = messageId,
                 )
+                if (!spokeOffline) {
+                    _statusBanner.value = e.localizedMessage ?: AegisCopy.t(
+                        lang,
+                        "ভয়েস প্লে করা যায়নি। আবার চেষ্টা করুন।",
+                        "Could not generate expressive voice. Please retry.",
+                    )
+                }
             } finally {
                 if (rearmContinuous && voiceServiceMode.value == VoiceServiceMode.LISTENING) {
                     scheduleContinuousListenCycle(delayMs = 650L)
@@ -957,7 +1159,12 @@ class AegisViewModel(
         forceSpeakReply: Boolean = false,
         rearmContinuous: Boolean = false,
     ) {
-        if (_isThinking.value || _streamingText.value.isNotEmpty()) return
+        if (_isThinking.value || _streamingText.value.isNotEmpty()) {
+            if (rearmContinuous && voiceServiceMode.value == VoiceServiceMode.LISTENING) {
+                scheduleContinuousListenCycle(delayMs = 700L)
+            }
+            return
+        }
         val lang = language.value
         val attachment = _pendingAttachment.value
         val rawText = (promptOverride ?: _composerText.value).trim()
@@ -987,6 +1194,8 @@ class AegisViewModel(
         val profile = userProfile.value
         val memories = (memoriesState.value as? DataUiState.Success)?.data.orEmpty()
         val missions = (missionsState.value as? DataUiState.Success)?.data.orEmpty()
+        val routines = (routineSignalsState.value as? DataUiState.Success)?.data.orEmpty()
+        val recentThreads = (threadsState.value as? DataUiState.Success)?.data.orEmpty()
         val liveTelemetry = telemetry.value
 
         activeGenerationJob = viewModelScope.launch {
@@ -1032,7 +1241,8 @@ class AegisViewModel(
                     showError(userSave.exceptionOrNull()?.localizedMessage)
                 }
 
-                val outcome = aiRepo.streamReply(
+                val outcome = multiBrain.streamReply(
+                    requestedProvider = localPrefs.value.aiProvider,
                     userPrompt = finalPrompt,
                     attachmentBitmap = attachment?.bitmap,
                     documentBytes = attachment?.documentBytes,
@@ -1047,6 +1257,11 @@ class AegisViewModel(
                     telemetry = liveTelemetry,
                     memories = memories,
                     activeMissions = missions,
+                    notes = (notesState.value as? DataUiState.Success)?.data.orEmpty(),
+                    routineSignals = routines,
+                    recentThreads = recentThreads,
+                    kgEntities = kgEntitiesState.value,
+                    kgEdges = kgEdgesState.value,
                     onPartialVisibleText = { visible ->
                         _streamingText.value = visible
                     },
@@ -1129,6 +1344,15 @@ class AegisViewModel(
                         rearmContinuous = rearmContinuous,
                     )
                 }
+
+                // Quietly learn the user's work style, preferences, dislikes, and time-of-day routines.
+                launchAdaptiveLearning(
+                    userMessage = finalPrompt,
+                    assistantReply = parsed.displayText,
+                    existingMemories = memories,
+                    existingRoutines = routines,
+                    lang = lang,
+                )
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "AI streaming timed out after fallback", e)
                 _aiError.value = AegisCopy.t(
@@ -1238,6 +1462,33 @@ class AegisViewModel(
                     onFailure = { it.message ?: AegisCopy.t(lang, "ফ্ল্যাশলাইট ত্রুটি।", "Flashlight error.") },
                 )
             }
+            TacticalActionType.CREATE_PDF -> {
+                viewModelScope.launch {
+                    val res = PdfToolManager.generateAndSharePdf(
+                        context = appContext,
+                        title = directive.title,
+                        bodyText = directive.detail.ifBlank { message.text },
+                        isBn = lang == AegisLanguage.BN,
+                    )
+                    if (res.isSuccess) {
+                        _executedDirectiveKeys.value = _executedDirectiveKeys.value + cacheKey
+                        _statusBanner.value = AegisCopy.t(lang, "PDF তৈরি হয়েছে।", "PDF generated & share sheet opened.")
+                    } else {
+                        showError(res.exceptionOrNull()?.localizedMessage)
+                    }
+                }
+            }
+            TacticalActionType.PLUGIN -> {
+                val match = pluginsState.value.firstOrNull {
+                    it.enabled && (it.name.equals(directive.title, ignoreCase = true) || it.id == directive.extra)
+                }
+                if (match == null) {
+                    _statusBanner.value = AegisCopy.t(lang, "সক্রিয় প্লাগইন পাওয়া যায়নি।", "Matching enabled plugin not found.")
+                } else {
+                    runPluginManually(match, directive.detail)
+                    _executedDirectiveKeys.value = _executedDirectiveKeys.value + cacheKey
+                }
+            }
             else -> {
                 val feedback = DeviceActionExecutor.executeSystemIntent(context, directive, lang)
                 _executedDirectiveKeys.value = _executedDirectiveKeys.value + cacheKey
@@ -1313,12 +1564,16 @@ class AegisViewModel(
         content: String,
         category: MemoryCategory,
         pinned: Boolean,
+        isSensitive: Boolean = false,
     ) {
         viewModelScope.launch {
             val res = if (existingId.isNullOrBlank()) {
-                localRepo.addMemory(title, content, category, pinned, "MANUAL")
+                localRepo.addMemory(title, content, category, pinned, "MANUAL", isSensitive)
             } else {
-                localRepo.updateMemory(existingId, title, content, category, pinned)
+                localRepo.updateMemory(existingId, title, content, category, pinned, isSensitive)
+            }
+            if (isSensitive && res.isSuccess) {
+                localRepo.logAuditEvent("MEMORY_VAULT", title.take(60), "ENCRYPTED", "AES-256-GCM encrypted memory stored")
             }
             if (res.isFailure) showError(res.exceptionOrNull()?.localizedMessage)
         }
@@ -1337,6 +1592,110 @@ class AegisViewModel(
         viewModelScope.launch {
             val res = localRepo.deleteMemory(item.id)
             if (res.isFailure) showError(res.exceptionOrNull()?.localizedMessage)
+        }
+    }
+
+    fun deleteRoutineSignal(signalId: String) {
+        if (signalId.isBlank()) return
+        viewModelScope.launch {
+            val res = localRepo.deleteRoutineSignal(signalId)
+            if (res.isFailure) showError(res.exceptionOrNull()?.localizedMessage)
+        }
+    }
+
+    private fun launchAdaptiveLearning(
+        userMessage: String,
+        assistantReply: String,
+        existingMemories: List<MemoryItem>,
+        existingRoutines: List<RoutineSignalItem>,
+        lang: AegisLanguage,
+    ) {
+        if (userMessage.trim().length < 10) return
+        viewModelScope.launch {
+            runCatching {
+                val cal = Calendar.getInstance()
+                val hour24 = cal.get(Calendar.HOUR_OF_DAY)
+                val timeBucket = when (hour24) {
+                    in 5..7 -> "EARLY_MORNING"
+                    in 8..11 -> "MORNING"
+                    in 12..16 -> "AFTERNOON"
+                    in 17..20 -> "EVENING"
+                    in 21..23 -> "NIGHT"
+                    else -> "LATE_NIGHT"
+                }
+                val dayShort = cal.getDisplayName(Calendar.DAY_OF_WEEK, Calendar.SHORT, Locale.ENGLISH) ?: "Day"
+                val dayKey = "%04d-%02d-%02d".format(
+                    Locale.US,
+                    cal.get(Calendar.YEAR),
+                    cal.get(Calendar.MONTH) + 1,
+                    cal.get(Calendar.DAY_OF_MONTH),
+                )
+
+                val outcome = aiRepo.extractAdaptiveLearning(
+                    userMessage = userMessage,
+                    assistantReply = assistantReply,
+                    timeBucket = timeBucket,
+                    hour24 = hour24,
+                    dayOfWeekLabel = dayShort,
+                    existingMemories = existingMemories,
+                    existingRoutines = existingRoutines,
+                    language = lang,
+                )
+
+                outcome.shouldRemoveMemoryId?.let { removeId ->
+                    if (existingMemories.any { it.id == removeId }) {
+                        localRepo.deleteMemory(removeId)
+                    }
+                }
+                if (outcome.shouldSaveMemory &&
+                    !outcome.memoryTitle.isNullOrBlank() &&
+                    !outcome.memoryContent.isNullOrBlank()
+                ) {
+                    localRepo.upsertAdaptiveMemory(
+                        targetMemoryId = outcome.updateExistingMemoryId,
+                        title = outcome.memoryTitle,
+                        content = outcome.memoryContent,
+                        category = outcome.memoryCategory,
+                        existingMemories = existingMemories,
+                    )
+                }
+                if (outcome.hasRoutineObservation && !outcome.routineActivitySummary.isNullOrBlank()) {
+                    localRepo.recordRoutineObservation(
+                        timeBucket = timeBucket,
+                        hour24 = hour24,
+                        dayShortLabel = dayShort,
+                        dayKey = dayKey,
+                        activitySummary = outcome.routineActivitySummary,
+                        preferenceNote = outcome.routinePreferenceCue.orEmpty(),
+                    )
+                }
+                if (outcome.kgEntities.isNotEmpty() || outcome.kgEdges.isNotEmpty()) {
+                    val entityMap = outcome.kgEntities.associateBy { it.first }
+                    outcome.kgEntities.forEach { (name, type, summary) ->
+                        localRepo.upsertKnowledgeNodeAndRelation(
+                            sourceName = name,
+                            sourceType = type,
+                            sourceSummary = summary,
+                        )
+                    }
+                    outcome.kgEdges.forEach { (src, rel, dst) ->
+                        val srcMeta = entityMap[src]
+                        val dstMeta = entityMap[dst]
+                        localRepo.upsertKnowledgeNodeAndRelation(
+                            sourceName = src,
+                            sourceType = srcMeta?.second ?: "CONCEPT",
+                            sourceSummary = srcMeta?.third.orEmpty(),
+                            relation = rel,
+                            targetName = dst,
+                            targetType = dstMeta?.second ?: "CONCEPT",
+                            targetSummary = dstMeta?.third.orEmpty(),
+                        )
+                    }
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                Log.w(TAG, "Background adaptive learning skipped: ${err.message}")
+            }
         }
     }
 
@@ -1478,6 +1837,26 @@ class AegisViewModel(
         _statusBanner.value = text
     }
 
+    fun testAppCheckLive() {
+        if (_isProbingAppCheck.value) return
+        val lang = language.value
+        viewModelScope.launch {
+            _isProbingAppCheck.value = true
+            _appCheckProbeStatus.value = AegisCopy.t(lang, "যাচাই করা হচ্ছে…", "Probing App Check token…")
+            try {
+                val probe = com.example.firebase.probeAppCheckToken(forceRefresh = true)
+                _appCheckProbeStatus.value = probe.summary
+                _statusBanner.value = if (probe.success) {
+                    AegisCopy.t(lang, "App Check টোকেন সফলভাবে যাচাই হয়েছে।", "App Check token verified successfully.")
+                } else {
+                    probe.errorDetail ?: probe.summary
+                }
+            } finally {
+                _isProbingAppCheck.value = false
+            }
+        }
+    }
+
     private fun buildDirectiveSummary(directive: ParsedActionDirective): String {
         return when {
             directive.title.isNotBlank() && directive.detail.isNotBlank() && directive.title != directive.detail ->
@@ -1591,12 +1970,17 @@ class AegisViewModel(
         } else {
             rawAppId.ifEmpty { "unavailable" }
         }
+        val appCheckInfo = com.example.firebase.readAppCheckDiagnosticInfo(context)
         return FirebaseDiagnostics(
             initialized = app != null,
             projectId = opts?.projectId.orEmpty().ifEmpty { "unconfigured" },
             applicationId = BuildConfig.APPLICATION_ID,
             firebaseAppId = maskedAppId,
             dbVersion = ARIA_DB_VERSION,
+            buildType = appCheckInfo.buildType,
+            appCheckProvider = appCheckInfo.providerSummary,
+            signingSha1 = appCheckInfo.signingSha1,
+            signingSha256 = appCheckInfo.signingSha256,
         )
     }
 
@@ -1630,6 +2014,411 @@ class AegisViewModel(
         null
     }
 
+    // --- Aegis Autonomous Agent, Gemini Live, Multimodal Vision, Plugins, Vault & Notifications ---
+
+    fun setAiProvider(provider: AiProviderChoice) {
+        viewModelScope.launch { preferences.setAiProvider(provider) }
+    }
+
+    fun setAgentModeEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferences.setAgentModeEnabled(enabled) }
+    }
+
+    fun toggleAgentGoalComposer() {
+        _agentGoalInputActive.value = !_agentGoalInputActive.value
+    }
+
+    fun resolveAgentApproval(approved: Boolean) {
+        permissionAudit.resolveApproval(approved)
+    }
+
+    fun refreshPermissionHealth() {
+        permissionAudit.refreshSnapshot()
+    }
+
+    fun runAgentGoal(goalInput: String? = null) {
+        val goal = (goalInput ?: _composerText.value).trim()
+        if (goal.isEmpty() || _isThinking.value || isAgentRunning.value) return
+        if (goalInput == null) _composerText.value = ""
+        val lang = language.value
+        val memories = (memoriesState.value as? DataUiState.Success)?.data.orEmpty()
+        val plugins = pluginsState.value
+
+        viewModelScope.launch {
+            _isThinking.value = true
+            try {
+                var threadId = _activeThreadId.value
+                var count = ((messagesState.value as? DataUiState.Success)?.data?.size ?: 0).toLong()
+                if (threadId.isNullOrBlank()) {
+                    threadId = localRepo.createThread(
+                        title = "Agent: ${goal.take(36)}",
+                        initialPreview = goal.take(160),
+                    ).getOrNull()
+                    _activeThreadId.value = threadId
+                    count = 0L
+                }
+                if (!threadId.isNullOrBlank()) {
+                    count += 1L
+                    localRepo.appendMessage(
+                        threadId = threadId,
+                        role = "user",
+                        text = goal,
+                        newMessageCount = count,
+                    )
+                }
+
+                val run = agentOrchestrator.runGoal(
+                    goal = goal,
+                    language = lang,
+                    online = telemetry.value.online,
+                    providerChoice = localPrefs.value.aiProvider,
+                    memoriesSnapshot = memories,
+                    pluginsSnapshot = plugins,
+                )
+
+                val summaryMsg = buildString {
+                    appendLine(
+                        AegisCopy.t(
+                            lang,
+                            "**স্বয়ংক্রিয় এজেন্ট রিপোর্ট (${run.status})**",
+                            "**Autonomous Agent Report (${run.status})**",
+                        ),
+                    )
+                    appendLine()
+                    run.steps.forEach { st ->
+                        appendLine("• [${st.status.name}] **${st.toolName}**: ${st.detail.ifBlank { st.summary }}")
+                    }
+                }.trim()
+
+                if (!threadId.isNullOrBlank()) {
+                    count += 1L
+                    localRepo.appendMessage(
+                        threadId = threadId,
+                        role = "assistant",
+                        text = summaryMsg,
+                        newMessageCount = count,
+                        modelTag = "AGENT-${run.status}",
+                    )
+                }
+                _statusBanner.value = AegisCopy.t(
+                    lang,
+                    "এজেন্ট টাস্ক সম্পন্ন (${run.status})",
+                    "Agent execution finished (${run.status})",
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                showError(e.localizedMessage)
+            } finally {
+                _isThinking.value = false
+            }
+        }
+    }
+
+    fun startGeminiLive() {
+        val lang = language.value
+        val profile = localPrefs.value
+        if (!telemetry.value.online) {
+            _statusBanner.value = AegisCopy.t(
+                lang,
+                "জেমিনি লাইভ চালুর জন্য ইন্টারনেট সংযোগ প্রয়োজন।",
+                "Internet connection is required for Gemini Live audio.",
+            )
+            return
+        }
+        stopSpeaking()
+        if (isListening.value) voiceController.cancelListening()
+        val memLines = (memoriesState.value as? DataUiState.Success)?.data.orEmpty()
+            .take(6)
+            .joinToString("; ") { "${it.title}: ${it.content.take(80)}" }
+        val kgLines = kgEntitiesState.value.take(5).joinToString("; ") { "${it.name} (${it.entityType})" }
+        val contextSummary = listOf(memLines, kgLines).filter { it.isNotBlank() }.joinToString("\n")
+
+        geminiLive.startLiveSession(
+            callSign = profile.callSign,
+            language = lang,
+            voiceProfile = profile.voiceProfile,
+            contextSummary = contextSummary,
+            onError = { err ->
+                _statusBanner.value = err
+            },
+        )
+        viewModelScope.launch {
+            permissionAudit.logAudit("GEMINI_LIVE", "LiveAudioSession", "STARTED", "Full-duplex session initiated")
+        }
+    }
+
+    fun stopGeminiLive() {
+        geminiLive.stopLiveSession()
+        viewModelScope.launch {
+            permissionAudit.logAudit("GEMINI_LIVE", "LiveAudioSession", "STOPPED", "User stopped live session")
+        }
+    }
+
+    fun analyzeVideoUri(context: Context, uri: Uri) {
+        activeVisionJob?.cancel()
+        val ctx = context.applicationContext
+        val lang = language.value
+        _visionMode.value = VisionMode.VIDEO
+        activeVisionJob = viewModelScope.launch {
+            _visionResultState.value = ToolResultUiState.Loading
+            try {
+                val frames = MediaIntelligenceHelper.extractVideoKeyframes(ctx, uri, maxFrames = 4)
+                if (frames.isEmpty()) {
+                    _visionResultState.value = ToolResultUiState.Error(
+                        AegisCopy.t(lang, "ভিডিও থেকে ফ্রেম বের করা যায়নি।", "Could not extract keyframes from video."),
+                    )
+                    return@launch
+                }
+                _visionBitmap.value = frames.first()
+                val out = aiRepo.streamVisionFramesAnalysis(
+                    bitmaps = frames,
+                    prompt = AegisCopy.visionDefaultPrompt(lang, VisionMode.VIDEO),
+                    language = lang,
+                    onPartial = { partial -> _visionResultState.value = ToolResultUiState.Streaming(partial) },
+                )
+                _visionResultState.value = if (out.isBlank()) {
+                    ToolResultUiState.Error(AegisCopy.t(lang, "কোনো বিশ্লেষণ পাওয়া যায়নি।", "Empty video analysis returned."))
+                } else {
+                    ToolResultUiState.Success(out)
+                }
+                permissionAudit.logAudit("VISION_VIDEO", "VideoKeyframes", "ANALYZED", "${frames.size} frame(s)")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _visionResultState.value = ToolResultUiState.Error(e.localizedMessage ?: "Video analysis error.")
+            }
+        }
+    }
+
+    fun analyzePdfVisualUri(context: Context, uri: Uri) {
+        activeVisionJob?.cancel()
+        val ctx = context.applicationContext
+        val lang = language.value
+        _visionMode.value = VisionMode.DOCUMENT
+        activeVisionJob = viewModelScope.launch {
+            _visionResultState.value = ToolResultUiState.Loading
+            try {
+                val pages = PdfToolManager.renderPdfPreviewBitmaps(ctx, uri, maxPages = 3)
+                if (pages.isEmpty()) {
+                    _visionResultState.value = ToolResultUiState.Error(
+                        AegisCopy.t(lang, "PDF পেজ রেন্ডার করা যায়নি।", "Could not render pages from selected PDF."),
+                    )
+                    return@launch
+                }
+                _visionBitmap.value = pages.first()
+                val out = aiRepo.streamVisionFramesAnalysis(
+                    bitmaps = pages,
+                    prompt = AegisCopy.visionDefaultPrompt(lang, VisionMode.DOCUMENT),
+                    language = lang,
+                    onPartial = { partial -> _visionResultState.value = ToolResultUiState.Streaming(partial) },
+                )
+                _visionResultState.value = if (out.isBlank()) {
+                    ToolResultUiState.Error(AegisCopy.t(lang, "কোনো PDF বিশ্লেষণ পাওয়া যায়নি।", "Empty PDF analysis returned."))
+                } else {
+                    ToolResultUiState.Success(out)
+                }
+                permissionAudit.logAudit("VISION_PDF", "PdfRenderer", "ANALYZED", "${pages.size} page(s)")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _visionResultState.value = ToolResultUiState.Error(e.localizedMessage ?: "PDF visual analysis failed.")
+            }
+        }
+    }
+
+    fun captureAccessibilityScreen(navigateToVision: Boolean = false) {
+        val lang = language.value
+        if (!AegisAccessibilityService.isConnected()) {
+            _statusBanner.value = AegisCopy.t(
+                lang,
+                "স্ক্রিন পড়ার জন্য আগে Settings থেকে Aegis Accessibility চালু করুন।",
+                "Enable Aegis Accessibility in System Settings to capture active screen text.",
+            )
+            return
+        }
+        val screenText = AegisAccessibilityService.captureActiveScreenSummary()
+        if (screenText.isNullOrBlank()) {
+            _statusBanner.value = AegisCopy.t(
+                lang,
+                "সক্রিয় উইন্ডো থেকে কোনো পাঠ্য তথ্য পাওয়া যায়নি।",
+                "No readable screen content detected right now.",
+            )
+            return
+        }
+        _visionMode.value = VisionMode.SCREENSHOT
+        if (navigateToVision) {
+            _selectedTab.value = AegisTab.VISION
+        }
+        activeVisionJob?.cancel()
+        activeVisionJob = viewModelScope.launch {
+            _visionResultState.value = ToolResultUiState.Loading
+            try {
+                val sys = if (lang == AegisLanguage.BN) {
+                    "তুমি Aegis AI স্ক্রিন বিশ্লেষক। প্রদত্ত সক্রিয় স্ক্রিন টেক্সট বুঝে সংক্ষেপে মূল তথ্য ও করণীয় সাজিয়ে বাংলায় উত্তর দাও।"
+                } else {
+                    "You are Aegis AI Screen Analyst. Summarize this active screen capture clearly and suggest helpful next actions."
+                }
+                val out = aiRepo.streamToolText(sys, screenText) { partial ->
+                    _visionResultState.value = ToolResultUiState.Streaming(partial)
+                }
+                _visionResultState.value = ToolResultUiState.Success(out.ifBlank { screenText })
+                permissionAudit.logAudit("ACCESSIBILITY_READ", "ActiveWindow", "CAPTURED", "${screenText.length} chars")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _visionResultState.value = ToolResultUiState.Success(screenText)
+            }
+        }
+    }
+
+    fun generatePdfReport(title: String, body: String) {
+        val lang = language.value
+        val isBn = lang == AegisLanguage.BN
+        viewModelScope.launch {
+            val res = PdfToolManager.generateAndSharePdf(appContext, title, body, isBn)
+            res.fold(
+                onSuccess = { f ->
+                    localRepo.logAuditEvent("PDF_EXPORT", f.name, "CREATED", "Multi-page PDF exported")
+                    _statusBanner.value = AegisCopy.t(lang, "PDF তৈরি ও শেয়ার মেনু খোলা হয়েছে।", "PDF generated & share sheet opened.")
+                },
+                onFailure = { err -> showError(err.localizedMessage) },
+            )
+        }
+    }
+
+    fun saveApiKey(provider: AiProviderChoice, rawKey: String) {
+        val lang = language.value
+        val res = secretVault.saveApiKey(provider, rawKey)
+        viewModelScope.launch {
+            if (res.isSuccess) {
+                localRepo.logAuditEvent("SECRET_VAULT", provider.badge, "SAVED", "Key encrypted via Android Keystore")
+                _statusBanner.value = AegisCopy.t(lang, "${provider.badge} API কী এনক্রিপ্টেড ভল্টে সেভ হয়েছে।", "${provider.badge} API key encrypted & saved.")
+            } else {
+                showError(res.exceptionOrNull()?.localizedMessage)
+            }
+        }
+    }
+
+    fun clearApiKey(provider: AiProviderChoice) {
+        val lang = language.value
+        secretVault.clearApiKey(provider)
+        viewModelScope.launch {
+            localRepo.logAuditEvent("SECRET_VAULT", provider.badge, "CLEARED", "Removed stored API key")
+            _statusBanner.value = AegisCopy.t(lang, "${provider.badge} কী মুছে ফেলা হয়েছে।", "${provider.badge} key cleared.")
+        }
+    }
+
+    fun deleteKnowledgeEntity(entityId: String) {
+        viewModelScope.launch { localRepo.deleteKnowledgeEntity(entityId) }
+    }
+
+    fun savePlugin(
+        existingId: String?,
+        name: String,
+        description: String,
+        type: PluginType,
+        endpointOrAction: String,
+        templatePayload: String,
+    ) {
+        val lang = language.value
+        if (type == PluginType.HTTPS_WEBHOOK) {
+            val check = pluginEngine.validateHttpsEndpoint(endpointOrAction)
+            if (check.isFailure) {
+                showError(check.exceptionOrNull()?.localizedMessage)
+                return
+            }
+        }
+        viewModelScope.launch {
+            val res = localRepo.savePlugin(
+                existingId = existingId,
+                name = name,
+                description = description,
+                pluginType = type,
+                endpointOrAction = endpointOrAction,
+                templatePayload = templatePayload,
+            )
+            if (res.isSuccess) {
+                localRepo.logAuditEvent("PLUGIN", name.take(60), "SAVED", type.wire)
+                _statusBanner.value = AegisCopy.t(lang, "প্লাগইন সংরক্ষিত হয়েছে।", "Plugin saved.")
+            } else {
+                showError(res.exceptionOrNull()?.localizedMessage)
+            }
+        }
+    }
+
+    fun togglePluginEnabled(plugin: SandboxPluginItem) {
+        viewModelScope.launch { localRepo.setPluginEnabled(plugin.id, !plugin.enabled) }
+    }
+
+    fun deletePlugin(plugin: SandboxPluginItem) {
+        viewModelScope.launch { localRepo.deletePlugin(plugin.id) }
+    }
+
+    fun runPluginManually(plugin: SandboxPluginItem, userInput: String) {
+        val lang = language.value
+        viewModelScope.launch {
+            if (plugin.pluginType == PluginType.HTTPS_WEBHOOK) {
+                val approved = permissionAudit.requestApproval(
+                    toolName = "PLUGIN_WEBHOOK",
+                    title = plugin.name,
+                    summary = "${plugin.endpointOrAction} (${userInput.take(60)})",
+                    riskLevel = "EXTERNAL",
+                )
+                if (!approved) return@launch
+            }
+            val res = pluginEngine.executePlugin(plugin, userInput, lang)
+            res.fold(
+                onSuccess = { result ->
+                    localRepo.logAuditEvent("PLUGIN", plugin.name, "EXECUTED", plugin.pluginType.wire)
+                    when (result) {
+                        is PluginExecutionResult.PromptMacroResult -> {
+                            _selectedTab.value = AegisTab.CORE
+                            sendMessage(promptOverride = result.expandedPrompt)
+                        }
+                        is PluginExecutionResult.TextResult -> {
+                            _statusBanner.value = result.summary
+                        }
+                    }
+                },
+                onFailure = { err -> showError(err.localizedMessage) },
+            )
+        }
+    }
+
+    fun replyToCapturedNotification(item: CapturedNotificationItem, replyText: String) {
+        val lang = language.value
+        viewModelScope.launch {
+            val approved = permissionAudit.requestApproval(
+                toolName = "NOTIFICATION_REPLY",
+                title = "Reply to ${item.appLabel}",
+                summary = "${item.title}: $replyText",
+                riskLevel = "EXTERNAL",
+            )
+            if (!approved) return@launch
+            val res = AegisNotificationListenerService.sendApprovedReply(appContext, item.id, replyText)
+            res.fold(
+                onSuccess = {
+                    localRepo.logAuditEvent("NOTIFICATION_REPLY", item.appLabel, "SENT", item.title)
+                    _statusBanner.value = AegisCopy.t(lang, "উত্তর পাঠানো হয়েছে।", "Reply sent.")
+                },
+                onFailure = { err -> showError(err.localizedMessage) },
+            )
+        }
+    }
+
+    fun deleteCapturedNotification(id: String) {
+        viewModelScope.launch { localRepo.deleteCapturedNotification(id) }
+    }
+
+    fun clearCapturedNotifications() {
+        viewModelScope.launch { localRepo.clearCapturedNotifications() }
+    }
+
+    fun clearAuditEvents() {
+        viewModelScope.launch { localRepo.clearAuditEvents() }
+    }
+
     override fun onCleared() {
         super.onCleared()
         activeGenerationJob?.cancel()
@@ -1639,6 +2428,7 @@ class AegisViewModel(
         activeImageGenJob?.cancel()
         continuousRearmJob?.cancel()
         voiceController.release()
+        geminiLive.release()
         flashlightController.release()
     }
 }

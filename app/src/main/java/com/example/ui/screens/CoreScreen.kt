@@ -33,34 +33,43 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkAdded
+import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Email
+import androidx.compose.material.icons.filled.Event
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.FlashlightOn
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.SmartToy
+import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.TaskAlt
 import androidx.compose.material.icons.filled.Timer
-import androidx.compose.material.icons.filled.VolumeOff
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -69,7 +78,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -87,6 +99,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.AegisCopy
 import com.example.model.AegisLanguage
+import com.example.model.AiProviderChoice
 import com.example.model.ChatMessage
 import com.example.model.CoreOrbState
 import com.example.model.DeviceTelemetry
@@ -142,6 +155,12 @@ fun CoreScreen(
     onSpeakMessage: (ChatMessage) -> Unit,
     onExecuteDirective: (ChatMessage) -> Unit,
     onCopiedFeedback: () -> Unit,
+    aiProvider: AiProviderChoice = AiProviderChoice.AUTO,
+    agentModeEnabled: Boolean = true,
+    isAgentRunning: Boolean = false,
+    onSelectAiProvider: (AiProviderChoice) -> Unit = {},
+    onOpenAgentTimeline: () -> Unit = {},
+    onRunAgentGoal: (String) -> Unit = {},
 ) {
     val context = LocalContext.current
     val messages = (messagesState as? DataUiState.Success)?.data.orEmpty()
@@ -212,7 +231,7 @@ fun CoreScreen(
                 }
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
-                        text = "ARIA AI",
+                        text = "AEGIS AI",
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
@@ -262,7 +281,7 @@ fun CoreScreen(
                 modifier = Modifier.testTag("voice_toggle_button"),
             ) {
                 Icon(
-                    imageVector = if (voiceAutoSpeak) Icons.Filled.VolumeUp else Icons.Filled.VolumeOff,
+                    imageVector = if (voiceAutoSpeak) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
                     contentDescription = AegisCopy.t(language, "ভয়েস উত্তর চালু/বন্ধ", "Toggle voice replies"),
                     tint = if (voiceAutoSpeak) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -278,6 +297,124 @@ fun CoreScreen(
                         contentDescription = AegisCopy.t(language, "নতুন চ্যাট", "New conversation"),
                         tint = MaterialTheme.colorScheme.onSurface,
                     )
+                }
+            }
+        }
+
+        // Compact Provider Router & Autonomous Agent Strip
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            var providerMenuOpen by remember { mutableStateOf(false) }
+            Box {
+                Surface(
+                    onClick = { providerMenuOpen = true },
+                    shape = CircleShape,
+                    color = AegisTheme.extended.glassCard,
+                    border = BorderStroke(0.8.dp, AegisTheme.extended.cyanHairline),
+                    modifier = Modifier.testTag("core_provider_chip"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = aiProvider.badge,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
+                DropdownMenu(
+                    expanded = providerMenuOpen,
+                    onDismissRequest = { providerMenuOpen = false },
+                ) {
+                    AiProviderChoice.entries.forEach { choice ->
+                        DropdownMenuItem(
+                            text = { Text("${choice.badge} • ${AegisCopy.providerLabel(language, choice)}") },
+                            onClick = {
+                                providerMenuOpen = false
+                                onSelectAiProvider(choice)
+                            },
+                        )
+                    }
+                }
+            }
+
+            Surface(
+                onClick = onOpenAgentTimeline,
+                shape = CircleShape,
+                color = if (isAgentRunning) AegisTheme.extended.gold.copy(alpha = 0.2f) else AegisTheme.extended.violetContainer,
+                border = BorderStroke(0.8.dp, AegisTheme.extended.violetHairline),
+                modifier = Modifier.testTag("core_agent_timeline_btn"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    if (isAgentRunning) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(12.dp),
+                            strokeWidth = 1.6.dp,
+                            color = AegisTheme.extended.gold,
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Filled.SmartToy,
+                            contentDescription = null,
+                            tint = AegisTheme.extended.violetBright,
+                            modifier = Modifier.size(13.dp),
+                        )
+                    }
+                    Text(
+                        text = if (isAgentRunning) {
+                            AegisCopy.t(language, "এজেন্ট চলছে", "Agent Live")
+                        } else {
+                            AegisCopy.t(language, "এজেন্ট টাইমলাইন", "Agent")
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (isAgentRunning) AegisTheme.extended.gold else AegisTheme.extended.violetBright,
+                    )
+                }
+            }
+
+            if (agentModeEnabled && composerText.isNotBlank() && !isThinking && !isAgentRunning) {
+                Surface(
+                    onClick = { onRunAgentGoal(composerText.trim()) },
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.primary),
+                    modifier = Modifier.testTag("core_run_agent_btn"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Build,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(12.dp),
+                        )
+                        Text(
+                            text = AegisCopy.t(language, "এজেন্ট রান", "Run Agent"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                 }
             }
         }
@@ -878,7 +1015,7 @@ private fun AssistantMessageBlock(
                     .background(if (isCurrentlySpeaking) AegisTheme.extended.gold else MaterialTheme.colorScheme.primary),
             )
             Text(
-                text = "ARIA",
+                text = "AEGIS",
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                 color = MaterialTheme.colorScheme.primary,
             )
@@ -917,7 +1054,7 @@ private fun AssistantMessageBlock(
         ) {
             IconButton(onClick = onToggleSpeak, modifier = Modifier.size(38.dp)) {
                 Icon(
-                    imageVector = if (isCurrentlySpeaking) Icons.Filled.Stop else Icons.Filled.VolumeUp,
+                    imageVector = if (isCurrentlySpeaking) Icons.Filled.Stop else Icons.AutoMirrored.Filled.VolumeUp,
                     contentDescription = AegisCopy.t(language, "পড়ে শোনান", "Read aloud"),
                     tint = if (isCurrentlySpeaking) AegisTheme.extended.gold else AegisTheme.extended.mutedText,
                     modifier = Modifier.size(18.dp),
@@ -965,9 +1102,9 @@ private fun StreamingAssistantBlock(
             )
             Text(
                 text = if (streamingText.isEmpty()) {
-                    AegisCopy.t(language, "আরিয়া বিশ্লেষণ করছে…", "ARIA THINKING…")
+                    AegisCopy.t(language, "এজিস বিশ্লেষণ করছে…", "AEGIS THINKING…")
                 } else {
-                    "ARIA"
+                    "AEGIS"
                 },
                 style = MaterialTheme.typography.labelMedium,
                 color = if (streamingText.isEmpty()) AegisTheme.extended.gold else MaterialTheme.colorScheme.primary,
@@ -1008,6 +1145,11 @@ private fun DirectiveActionChip(
         TacticalActionType.OPEN_MAPS -> Icons.Filled.Map
         TacticalActionType.OPEN_CALCULATOR -> Icons.Filled.Calculate
         TacticalActionType.OPEN_BROWSER -> Icons.Filled.Public
+        TacticalActionType.CALL -> Icons.Filled.Call
+        TacticalActionType.SMS -> Icons.Filled.Sms
+        TacticalActionType.CALENDAR -> Icons.Filled.Event
+        TacticalActionType.CREATE_PDF -> Icons.Filled.PictureAsPdf
+        TacticalActionType.PLUGIN -> Icons.Filled.Extension
         TacticalActionType.NONE -> Icons.Filled.AutoAwesome
     }
     val label = when (type) {
@@ -1035,6 +1177,15 @@ private fun DirectiveActionChip(
         TacticalActionType.OPEN_MAPS -> AegisCopy.t(language, "ম্যাপস খুলুন", "OPEN MAPS")
         TacticalActionType.OPEN_CALCULATOR -> AegisCopy.t(language, "ক্যালকুলেটর", "CALCULATOR")
         TacticalActionType.OPEN_BROWSER -> AegisCopy.t(language, "ব্রাউজার খুলুন", "OPEN BROWSER")
+        TacticalActionType.CALL -> AegisCopy.t(language, "কল ডায়াল", "DIAL CALL")
+        TacticalActionType.SMS -> AegisCopy.t(language, "মেসেজ লিখুন", "COMPOSE SMS")
+        TacticalActionType.CALENDAR -> AegisCopy.t(language, "ক্যালেন্ডার ইভেন্ট", "ADD CALENDAR EVENT")
+        TacticalActionType.CREATE_PDF -> if (executed) {
+            AegisCopy.t(language, "PDF তৈরি হয়েছে", "PDF GENERATED")
+        } else {
+            AegisCopy.t(language, "PDF রিপোর্ট তৈরি", "EXPORT PDF")
+        }
+        TacticalActionType.PLUGIN -> AegisCopy.t(language, "প্লাগইন চালান", "RUN PLUGIN")
         TacticalActionType.NONE -> ""
     }
     val accent = when {

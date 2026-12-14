@@ -86,8 +86,8 @@ fun ProtocolsScreen(
                     Text(
                         text = AegisCopy.t(
                             language,
-                            "এক ট্যাপেই আরিয়ার বিশেষায়িত মোড ও নির্দেশনা চালু করুন।",
-                            "Launch Aria AI's specialized modes and workflows in a single tap.",
+                            "এক ট্যাপেই এজিসের বিশেষায়িত মোড ও নির্দেশনা চালু করুন।",
+                            "Launch Aegis AI's specialized modes and workflows in a single tap.",
                         ),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -117,7 +117,7 @@ fun ProtocolsScreen(
 
             item(key = "builtin_label") {
                 Text(
-                    text = AegisCopy.t(language, "আরিয়া কোর প্রোটোকল", "ARIA CORE PROTOCOLS").uppercase(),
+                    text = AegisCopy.t(language, "এজিস কোর প্রোটোকল", "AEGIS CORE PROTOCOLS").uppercase(),
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.padding(top = 6.dp),

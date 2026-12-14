@@ -90,7 +90,7 @@ fun HolographicCore(
     size: Dp = 208.dp,
     compact: Boolean = false,
     onClick: (() -> Unit)? = null,
-    contentDescriptionText: String = "Aria neural core",
+    contentDescriptionText: String = "Aegis neural core",
 ) {
     val extended = AegisTheme.extended
     val primaryAccent by animateColorAsState(

@@ -48,8 +48,11 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.FlashOff
 import androidx.compose.material.icons.filled.FlashOn
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.ScreenshotMonitor
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
@@ -88,6 +91,7 @@ import com.example.system.DeviceActionExecutor
 import com.example.ui.components.AegisGlassCard
 import com.example.ui.components.AegisMarkdownText
 import com.example.ui.theme.AegisTheme
+import java.util.concurrent.Executors
 
 @Composable
 fun VisionScreen(
@@ -103,6 +107,10 @@ fun VisionScreen(
     onSpeakResult: (String) -> Unit,
     onContinueInChat: (Bitmap, String, String) -> Unit,
     onNotify: (String) -> Unit,
+    accessibilityConnected: Boolean = false,
+    onPickVideo: () -> Unit = {},
+    onPickPdfVisual: () -> Unit = {},
+    onCaptureActiveScreen: () -> Unit = {},
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
@@ -130,10 +138,12 @@ fun VisionScreen(
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     var boundCamera by remember { mutableStateOf<Camera?>(null) }
     var cameraError by remember { mutableStateOf<String?>(null) }
+    val captureDecodeExecutor = remember { Executors.newSingleThreadExecutor() }
 
     DisposableEffect(Unit) {
         onDispose {
             runCatching { boundCamera?.cameraControl?.enableTorch(false) }
+            captureDecodeExecutor.shutdown()
         }
     }
 
@@ -348,28 +358,37 @@ fun VisionScreen(
                                 onClick = {
                                     val capture = imageCapture ?: return@Surface
                                     if (capturingFrame) return@Surface
+                                    val promptForCapture = effectivePrompt
+                                    val mainExecutor = ContextCompat.getMainExecutor(context)
                                     capturingFrame = true
                                     capture.takePicture(
-                                        ContextCompat.getMainExecutor(context),
+                                        captureDecodeExecutor,
                                         object : ImageCapture.OnImageCapturedCallback() {
                                             override fun onCaptureSuccess(image: ImageProxy) {
-                                                val bmp = imageProxyToBitmap(image)
-                                                image.close()
-                                                capturingFrame = false
-                                                if (bmp != null) {
-                                                    onSetCapturedBitmap(bmp)
-                                                    onAnalyze(bmp, effectivePrompt)
-                                                } else {
-                                                    onNotify(AegisCopy.t(language, "ছবি প্রসেস করা যায়নি।", "Could not decode captured frame."))
+                                                val bmp = try {
+                                                    imageProxyToBitmap(image, maxDim = 1440)
+                                                } finally {
+                                                    image.close()
+                                                }
+                                                mainExecutor.execute {
+                                                    capturingFrame = false
+                                                    if (bmp != null) {
+                                                        onSetCapturedBitmap(bmp)
+                                                        onAnalyze(bmp, promptForCapture)
+                                                    } else {
+                                                        onNotify(AegisCopy.t(language, "ছবি প্রসেস করা যায়নি।", "Could not decode captured frame."))
+                                                    }
                                                 }
                                             }
 
                                             override fun onError(exception: ImageCaptureException) {
-                                                capturingFrame = false
-                                                onNotify(
-                                                    exception.localizedMessage
-                                                        ?: AegisCopy.t(language, "ছবি তোলা যায়নি।", "Capture failed."),
-                                                )
+                                                mainExecutor.execute {
+                                                    capturingFrame = false
+                                                    onNotify(
+                                                        exception.localizedMessage
+                                                            ?: AegisCopy.t(language, "ছবি তোলা যায়নি।", "Capture failed."),
+                                                    )
+                                                }
                                             }
                                         },
                                     )
@@ -399,6 +418,46 @@ fun VisionScreen(
                                 }
                             }
                         }
+                    }
+                }
+            }
+
+            // Multimodal source actions: Video, Visual PDF, Active Screen
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item {
+                    FilledTonalButton(
+                        onClick = onPickVideo,
+                        modifier = Modifier.testTag("vision_pick_video_btn"),
+                    ) {
+                        Icon(Icons.Filled.Videocam, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(AegisCopy.t(language, "ভিডিও বিশ্লেষণ", "Video Analysis"))
+                    }
+                }
+                item {
+                    FilledTonalButton(
+                        onClick = onPickPdfVisual,
+                        modifier = Modifier.testTag("vision_pick_pdf_btn"),
+                    ) {
+                        Icon(Icons.Filled.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(AegisCopy.t(language, "ভিজ্যুয়াল PDF", "Visual PDF"))
+                    }
+                }
+                item {
+                    FilledTonalButton(
+                        onClick = onCaptureActiveScreen,
+                        modifier = Modifier.testTag("vision_capture_screen_btn"),
+                    ) {
+                        Icon(Icons.Filled.ScreenshotMonitor, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            if (accessibilityConnected) {
+                                AegisCopy.t(language, "স্ক্রিন পড়ুন (সক্রিয়)", "Read Screen (Live)")
+                            } else {
+                                AegisCopy.t(language, "স্ক্রিন বিশ্লেষণ", "Read Screen")
+                            },
+                        )
                     }
                 }
             }
@@ -454,7 +513,7 @@ fun VisionScreen(
                         ) {
                             CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
                             Spacer(Modifier.width(12.dp))
-                            Text(AegisCopy.t(language, "আরিয়া ছবিটি বিশ্লেষণ করছে…", "Aria is analyzing the image…"))
+                            Text(AegisCopy.t(language, "এজিস ছবিটি বিশ্লেষণ করছে…", "Aegis is analyzing the image…"))
                         }
                     }
                 }
@@ -474,10 +533,10 @@ fun VisionScreen(
                 is ToolResultUiState.Streaming,
                 is ToolResultUiState.Success -> {
                     val isStreaming = resultState is ToolResultUiState.Streaming
-                    val outputText = when (resultState) {
-                        is ToolResultUiState.Streaming -> resultState.text
-                        is ToolResultUiState.Success -> resultState.text
-                        else -> ""
+                    val outputText = if (resultState is ToolResultUiState.Streaming) {
+                        resultState.text
+                    } else {
+                        (resultState as ToolResultUiState.Success).text
                     }
                     AegisGlassCard(
                         modifier = Modifier
@@ -511,7 +570,7 @@ fun VisionScreen(
                                     Row {
                                         IconButton(
                                             onClick = {
-                                                DeviceActionExecutor.copyToClipboard(context, outputText, "Aria Vision")
+                                                DeviceActionExecutor.copyToClipboard(context, outputText, "Aegis Vision")
                                                 onNotify(AegisCopy.t(language, "কপি করা হয়েছে।", "Copied to clipboard."))
                                             },
                                         ) {
@@ -545,16 +604,34 @@ fun VisionScreen(
     }
 }
 
-private fun imageProxyToBitmap(proxy: ImageProxy): Bitmap? = runCatching {
+private fun imageProxyToBitmap(proxy: ImageProxy, maxDim: Int = 1440): Bitmap? = runCatching {
     val buffer = proxy.planes.firstOrNull()?.buffer ?: return null
     val bytes = ByteArray(buffer.remaining())
     buffer.get(bytes)
-    val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    var sample = 1
+    var largest = maxOf(bounds.outWidth, bounds.outHeight)
+    while (largest > maxDim) {
+        sample *= 2
+        largest /= 2
+    }
+
+    val decodeOpts = BitmapFactory.Options().apply {
+        inSampleSize = sample
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+    }
+    val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return null
     val rotation = proxy.imageInfo.rotationDegrees
     if (rotation == 0) {
         raw
     } else {
         val matrix = Matrix().apply { postRotate(rotation.toFloat()) }
-        Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
+        val rotated = Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true)
+        if (rotated !== raw) {
+            raw.recycle()
+        }
+        rotated
     }
 }.getOrNull()

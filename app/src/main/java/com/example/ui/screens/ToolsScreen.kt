@@ -24,15 +24,20 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BookmarkAdd
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SettingsRemote
@@ -40,6 +45,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Summarize
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -48,8 +54,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -72,6 +81,7 @@ import com.example.model.AegisLanguage
 import com.example.model.AegisTab
 import com.example.model.ImageAspectOption
 import com.example.model.ImageGenUiState
+import com.example.model.SandboxPluginItem
 import com.example.model.ToolResultUiState
 import com.example.system.DeviceActionExecutor
 import com.example.ui.components.AegisGlassCard
@@ -83,6 +93,7 @@ private enum class ActiveToolSheet {
     TRANSLATE,
     SUMMARIZE,
     WEB_SEARCH,
+    PDF_EXPORT,
 }
 
 private data class ToolTile(
@@ -115,11 +126,18 @@ fun ToolsScreen(
     onRunSummarize: (String) -> Unit,
     onResetToolText: () -> Unit,
     onNotify: (String) -> Unit,
+    plugins: List<SandboxPluginItem> = emptyList(),
+    onGeneratePdf: (String, String) -> Unit = { _, _ -> },
+    onAddPlugin: () -> Unit = {},
+    onTogglePlugin: (SandboxPluginItem) -> Unit = {},
+    onRunPlugin: (SandboxPluginItem, String) -> Unit = { _, _ -> },
+    onDeletePlugin: (SandboxPluginItem) -> Unit = {},
 ) {
     BackHandler(onBack = onBack)
     val context = LocalContext.current
     val extended = AegisTheme.extended
     var activeSheet by remember { mutableStateOf<ActiveToolSheet?>(null) }
+    var runningPluginTarget by remember { mutableStateOf<SandboxPluginItem?>(null) }
 
     val hubItems = listOf(
         ToolTile(
@@ -167,6 +185,14 @@ fun ToolsScreen(
             subtitle = AegisCopy.t(language, "PDF, TXT, CSV, JSON আপলোড", "Analyze PDF, TXT, CSV, JSON"),
             accent = extended.gold,
             onClick = onPickDocument,
+        ),
+        ToolTile(
+            id = "pdf_export",
+            icon = Icons.Filled.PictureAsPdf,
+            title = AegisCopy.t(language, "PDF রিপোর্ট তৈরি", "PDF Generator"),
+            subtitle = AegisCopy.t(language, "মাল্টি-পেজ PDF ডকুমেন্ট এক্সপোর্ট", "Export & share multi-page PDF"),
+            accent = extended.crimson,
+            onClick = { activeSheet = ActiveToolSheet.PDF_EXPORT },
         ),
         ToolTile(
             id = "vision",
@@ -254,7 +280,7 @@ fun ToolsScreen(
             item(key = "header") {
                 Column {
                     Text(
-                        text = "ARIA SUITE",
+                        text = "AEGIS SUITE",
                         style = MaterialTheme.typography.labelSmall,
                         color = extended.violetBright,
                     )
@@ -309,6 +335,123 @@ fun ToolsScreen(
                     }
                 }
             }
+
+            // Declarative Sandbox Plugin Studio
+            item(key = "plugins_header") {
+                Spacer(Modifier.height(6.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "SANDBOX PLUGIN STUDIO",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = extended.cyanGlow,
+                        )
+                        Text(
+                            text = AegisCopy.t(language, "কাস্টম প্লাগইন (${plugins.size})", "Custom Plugins (${plugins.size})"),
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onBackground,
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onAddPlugin,
+                        modifier = Modifier.testTag("tools_add_plugin_btn"),
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(AegisCopy.t(language, "নতুন প্লাগইন", "Add Plugin"))
+                    }
+                }
+            }
+
+            if (plugins.isEmpty()) {
+                item(key = "plugins_empty") {
+                    AegisGlassCard(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(Icons.Filled.Extension, contentDescription = null, tint = extended.violetBright)
+                            Text(
+                                text = AegisCopy.t(
+                                    language,
+                                    "HTTPS ওয়েবহুক, অ্যাপ শর্টকাট বা প্রম্পট ম্যাক্রো প্লাগইন যোগ করুন (কোনো এক্সিকিউটেবল কোড লোডিং নয়)।",
+                                    "Create declarative HTTPS webhooks, Intent URL shortcuts, or prompt macros with zero dynamic code loading.",
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            } else {
+                items(plugins, key = { "plugin_${it.id}" }) { plugin ->
+                    AegisGlassCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        accentBorder = if (plugin.enabled) extended.cyanHairline else MaterialTheme.colorScheme.outline,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                            ) {
+                                Text(
+                                    text = plugin.pluginType.wire,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = extended.cyanGlow,
+                                )
+                                Text(
+                                    text = plugin.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = plugin.description.ifBlank { plugin.endpointOrAction },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                )
+                            }
+                            Switch(
+                                checked = plugin.enabled,
+                                onCheckedChange = { onTogglePlugin(plugin) },
+                            )
+                            IconButton(
+                                onClick = {
+                                    if (plugin.templatePayload.contains("{{input}}") || plugin.endpointOrAction.contains("{{input}}")) {
+                                        runningPluginTarget = plugin
+                                    } else {
+                                        onRunPlugin(plugin, "")
+                                    }
+                                },
+                                enabled = plugin.enabled,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.PlayArrow,
+                                    contentDescription = AegisCopy.t(language, "চালান", "Run plugin"),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+                            IconButton(onClick = { onDeletePlugin(plugin) }) {
+                                Icon(
+                                    imageVector = Icons.Filled.Delete,
+                                    contentDescription = AegisCopy.t(language, "মুছুন", "Delete plugin"),
+                                    tint = extended.mutedText,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -330,7 +473,7 @@ fun ToolsScreen(
                 onDismiss = { activeSheet = null },
                 onTranslate = onRunTranslate,
                 onCopy = {
-                    DeviceActionExecutor.copyToClipboard(context, it, "Aria Translation")
+                    DeviceActionExecutor.copyToClipboard(context, it, "Aegis Translation")
                     onNotify(AegisCopy.t(language, "অনুবাদ কপি হয়েছে।", "Translation copied."))
                 },
                 onShare = { DeviceActionExecutor.shareText(context, it) },
@@ -343,7 +486,7 @@ fun ToolsScreen(
                 onDismiss = { activeSheet = null },
                 onSummarize = onRunSummarize,
                 onCopy = {
-                    DeviceActionExecutor.copyToClipboard(context, it, "Aria Summary")
+                    DeviceActionExecutor.copyToClipboard(context, it, "Aegis Summary")
                     onNotify(AegisCopy.t(language, "সারাংশ কপি হয়েছে।", "Summary copied."))
                 },
                 onShare = { DeviceActionExecutor.shareText(context, it) },
@@ -359,7 +502,49 @@ fun ToolsScreen(
                 },
             )
         }
+        ActiveToolSheet.PDF_EXPORT -> {
+            PdfGeneratorSheet(
+                language = language,
+                onDismiss = { activeSheet = null },
+                onGeneratePdf = { title, body ->
+                    activeSheet = null
+                    onGeneratePdf(title, body)
+                },
+            )
+        }
         null -> Unit
+    }
+
+    runningPluginTarget?.let { target ->
+        var pluginInput by remember(target) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { runningPluginTarget = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text(target.name) },
+            text = {
+                OutlinedTextField(
+                    value = pluginInput,
+                    onValueChange = { if (it.length <= 500) pluginInput = it },
+                    label = { Text(AegisCopy.t(language, "ইনপুট প্যারামিটার", "Input parameter")) },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        runningPluginTarget = null
+                        onRunPlugin(target, pluginInput.trim())
+                    },
+                ) {
+                    Text(AegisCopy.t(language, "চালান", "Run"))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { runningPluginTarget = null }) {
+                    Text(AegisCopy.t(language, "বাতিল", "Cancel"))
+                }
+            },
+        )
     }
 }
 
@@ -670,6 +855,67 @@ private fun WebSearchSheet(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PdfGeneratorSheet(
+    language: AegisLanguage,
+    onDismiss: () -> Unit,
+    onGeneratePdf: (String, String) -> Unit,
+) {
+    var title by rememberSaveable { mutableStateOf("") }
+    var body by rememberSaveable { mutableStateOf("") }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = AegisCopy.t(language, "PDF ডকুমেন্ট তৈরি", "Generate PDF Report"),
+                style = MaterialTheme.typography.headlineSmall,
+            )
+            OutlinedTextField(
+                value = title,
+                onValueChange = { if (it.length <= 120) title = it },
+                singleLine = true,
+                label = { Text(AegisCopy.t(language, "রিপোর্টের শিরোনাম", "Report title")) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("pdf_export_title_input"),
+            )
+            OutlinedTextField(
+                value = body,
+                onValueChange = { if (it.length <= 12000) body = it },
+                minLines = 5,
+                maxLines = 10,
+                label = { Text(AegisCopy.t(language, "ডকুমেন্টের বিষয়বস্তু", "Document content")) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("pdf_export_body_input"),
+            )
+            Button(
+                onClick = { onGeneratePdf(title.trim().ifBlank { "Aegis Report" }, body.trim()) },
+                enabled = body.trim().isNotEmpty(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("pdf_export_submit_btn"),
+            ) {
+                Icon(Icons.Filled.PictureAsPdf, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text(AegisCopy.t(language, "PDF তৈরি ও শেয়ার করুন", "Export & Share PDF"))
+            }
+        }
+    }
+}
+
 @Composable
 private fun ToolTextOutputCard(
     language: AegisLanguage,
@@ -697,11 +943,7 @@ private fun ToolTextOutputCard(
         is ToolResultUiState.Streaming,
         is ToolResultUiState.Success -> {
             val isStreaming = state is ToolResultUiState.Streaming
-            val output = when (state) {
-                is ToolResultUiState.Streaming -> state.text
-                is ToolResultUiState.Success -> state.text
-                else -> ""
-            }
+            val output = if (state is ToolResultUiState.Streaming) state.text else (state as ToolResultUiState.Success).text
             AegisGlassCard(
                 modifier = Modifier.fillMaxWidth(),
                 accentBorder = AegisTheme.extended.cyanHairline,

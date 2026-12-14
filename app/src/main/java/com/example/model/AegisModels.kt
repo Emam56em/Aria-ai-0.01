@@ -32,6 +32,8 @@ enum class VoiceServiceMode {
 enum class VisionMode(val wire: String) {
     DESCRIBE("describe"),
     OCR("ocr"),
+    OBJECTS("objects"),
+    VIDEO("video"),
     DOCUMENT("document"),
     SCREENSHOT("screenshot"),
 }
@@ -52,6 +54,19 @@ enum class AegisLanguage(val code: String, val localeTag: String) {
     }
 }
 
+enum class AiProviderChoice(val wire: String, val badge: String) {
+    AUTO("auto", "AUTO"),
+    GEMINI("gemini", "GEMINI"),
+    OPENAI("openai", "OPENAI"),
+    CLAUDE("claude", "CLAUDE"),
+    OFFLINE("offline", "LOCAL");
+
+    companion object {
+        fun fromWire(raw: String?): AiProviderChoice =
+            entries.firstOrNull { it.wire.equals(raw, ignoreCase = true) } ?: AUTO
+    }
+}
+
 enum class PersonaTone(val wire: String) {
     WARM("warm"),
     TACTICAL("tactical"),
@@ -66,34 +81,41 @@ enum class PersonaTone(val wire: String) {
 }
 
 enum class VoiceProfile(val apiName: String, val fallbackPitch: Float) {
-    AOEDE("Aoede", 1.07f),
-    VINDEMIATRIX("Vindemiatrix", 1.04f),
-    LEDA("Leda", 1.13f),
-    ZEPHYR("Zephyr", 1.11f),
-    KORE("Kore", 1.02f);
+    AOEDE("Aoede", 1.16f),
+    SULAFAT("Sulafat", 1.15f),
+    LEDA("Leda", 1.19f),
+    DESPINA("Despina", 1.14f),
+    ZEPHYR("Zephyr", 1.18f);
 
     companion object {
-        fun fromApiName(raw: String?): VoiceProfile =
-            entries.firstOrNull { it.apiName.equals(raw, ignoreCase = true) } ?: AOEDE
+        fun fromApiName(raw: String?): VoiceProfile {
+            return when (raw?.trim()?.lowercase()) {
+                "sulafat", "kore" -> SULAFAT
+                "despina", "vindemiatrix" -> DESPINA
+                "leda" -> LEDA
+                "zephyr" -> ZEPHYR
+                else -> AOEDE
+            }
+        }
     }
 }
 
 enum class VoiceEmotion(val wire: String, val stylePrompt: String) {
     EMPATHETIC(
         wire = "empathetic",
-        stylePrompt = "Speak as a warm, graceful, calm young woman named Aria with genuine heartfelt emotion, gentle natural cadence, soft expressive pauses, and tender melodic intonation.",
+        stylePrompt = "Speak strictly in a sweet, soft, warm young woman's voice like a caring friend named Aegis—tender feminine tone, natural human emotion, gentle melodic flow, delicate natural pauses, and heartfelt warmth.",
     ),
     SOOTHING(
         wire = "soothing",
-        stylePrompt = "Speak in a deeply soothing, calm, velvety feminine voice filled with quiet comfort, soft warmth, and unhurried peaceful phrasing.",
+        stylePrompt = "Speak in an ultra-soft, velvety, soothing young woman's voice—gentle breathy warmth, peaceful unhurried cadence, soft comfort, and tender feminine calmness.",
     ),
     CHEERFUL(
         wire = "cheerful",
-        stylePrompt = "Speak as a bright, charming, smiling young woman filled with gentle joy, lively natural warmth, and upbeat expressive energy.",
+        stylePrompt = "Speak as a sweet, bright, smiling young woman filled with affectionate warmth, lively natural emotion, gentle happiness, and soft melodic charm.",
     ),
     POETIC(
         wire = "poetic",
-        stylePrompt = "Speak with soulful, lyrical feminine emotion, delicate expressiveness, rich warmth, and graceful melodic pauses.",
+        stylePrompt = "Speak in a deeply expressive, soulful, sweet feminine voice—soft heartfelt emotion, graceful rise and fall, gentle breathing pauses, and intimate human warmth.",
     );
 
     companion object {
@@ -120,8 +142,11 @@ enum class ReasoningMode(val wire: String) {
 
 enum class MemoryCategory(val wire: String) {
     IDENTITY("IDENTITY"),
-    PROJECT("PROJECT"),
+    WORK_STYLE("WORK_STYLE"),
+    ROUTINE("ROUTINE"),
     PREFERENCE("PREFERENCE"),
+    DISLIKE("DISLIKE"),
+    PROJECT("PROJECT"),
     INTEL("INTEL");
 
     companion object {
@@ -169,11 +194,37 @@ enum class TacticalActionType(val wire: String) {
     OPEN_SETTINGS("OPEN_SETTINGS"),
     OPEN_MAPS("OPEN_MAPS"),
     OPEN_CALCULATOR("OPEN_CALCULATOR"),
-    OPEN_BROWSER("OPEN_BROWSER");
+    OPEN_BROWSER("OPEN_BROWSER"),
+    CALL("CALL"),
+    SMS("SMS"),
+    CALENDAR("CALENDAR"),
+    CREATE_PDF("CREATE_PDF"),
+    PLUGIN("PLUGIN");
 
     companion object {
         fun fromWire(raw: String?): TacticalActionType =
             entries.firstOrNull { it.wire.equals(raw, ignoreCase = true) } ?: NONE
+    }
+}
+
+enum class AgentStepStatus {
+    PENDING,
+    RUNNING,
+    AWAITING_APPROVAL,
+    VERIFIED,
+    RECOVERED,
+    FAILED,
+    SKIPPED,
+}
+
+enum class PluginType(val wire: String) {
+    HTTPS_WEBHOOK("HTTPS_WEBHOOK"),
+    INTENT_SHORTCUT("INTENT_SHORTCUT"),
+    PROMPT_MACRO("PROMPT_MACRO");
+
+    companion object {
+        fun fromWire(raw: String?): PluginType =
+            entries.firstOrNull { it.wire.equals(raw, ignoreCase = true) } ?: PROMPT_MACRO
     }
 }
 
@@ -217,6 +268,7 @@ data class MemoryItem(
     val category: String = MemoryCategory.INTEL.wire,
     val pinned: Boolean = false,
     val source: String = "MANUAL",
+    val isSensitive: Boolean = false,
     val createdAtMillis: Long = 0L,
     val updatedAtMillis: Long = 0L,
 )
@@ -249,6 +301,92 @@ data class ProtocolItem(
     val iconKey: String = ProtocolIconKey.BOLT.wire,
     val createdAtMillis: Long = 0L,
     val updatedAtMillis: Long = 0L,
+)
+
+data class AgentStepItem(
+    val stepIndex: Int,
+    val toolName: String,
+    val summary: String,
+    val requiresApproval: Boolean = false,
+    val status: AgentStepStatus = AgentStepStatus.PENDING,
+    val detail: String = "",
+)
+
+data class AgentRunItem(
+    val id: String = "",
+    val goal: String = "",
+    val providerTag: String = "",
+    val status: String = "",
+    val steps: List<AgentStepItem> = emptyList(),
+    val finalResult: String = "",
+    val createdAtMillis: Long = 0L,
+    val updatedAtMillis: Long = 0L,
+)
+
+data class AuditEventItem(
+    val id: String = "",
+    val eventType: String = "",
+    val target: String = "",
+    val decision: String = "",
+    val detail: String = "",
+    val createdAtMillis: Long = 0L,
+)
+
+data class KnowledgeEntityItem(
+    val id: String = "",
+    val name: String = "",
+    val entityType: String = "CONCEPT",
+    val summary: String = "",
+    val confidence: Float = 0.8f,
+    val updatedAtMillis: Long = 0L,
+)
+
+data class KnowledgeEdgeItem(
+    val id: String = "",
+    val sourceEntityId: String = "",
+    val relation: String = "RELATES_TO",
+    val targetEntityId: String = "",
+    val weight: Float = 1.0f,
+    val updatedAtMillis: Long = 0L,
+)
+
+data class SandboxPluginItem(
+    val id: String = "",
+    val name: String = "",
+    val description: String = "",
+    val pluginType: PluginType = PluginType.PROMPT_MACRO,
+    val endpointOrAction: String = "",
+    val templatePayload: String = "",
+    val enabled: Boolean = true,
+    val createdAtMillis: Long = 0L,
+    val updatedAtMillis: Long = 0L,
+)
+
+data class CapturedNotificationItem(
+    val id: String = "",
+    val packageName: String = "",
+    val appLabel: String = "",
+    val title: String = "",
+    val text: String = "",
+    val canReply: Boolean = false,
+    val postedAtMillis: Long = 0L,
+)
+
+data class PendingAgentApproval(
+    val id: String,
+    val toolName: String,
+    val title: String,
+    val summary: String,
+    val riskLevel: String = "SENSITIVE",
+)
+
+data class PermissionHealthSnapshot(
+    val micGranted: Boolean = false,
+    val cameraGranted: Boolean = false,
+    val locationGranted: Boolean = false,
+    val notificationsGranted: Boolean = true,
+    val notificationListenerEnabled: Boolean = false,
+    val accessibilityEnabled: Boolean = false,
 )
 
 data class PendingAttachment(
@@ -347,12 +485,42 @@ data class ExtractedIntelSummary(
     val missionPriority: MissionPriority,
 )
 
+data class RoutineSignalItem(
+    val id: String = "",
+    val timeBucket: String = "MORNING",
+    val typicalHour24: Int = 9,
+    val dayMask: String = "",
+    val activitySummary: String = "",
+    val preferenceNote: String = "",
+    val occurrences: Int = 1,
+    val lastSeenDayKey: String = "",
+    val updatedAtMillis: Long = 0L,
+)
+
+data class AdaptiveLearningOutcome(
+    val shouldSaveMemory: Boolean = false,
+    val updateExistingMemoryId: String? = null,
+    val shouldRemoveMemoryId: String? = null,
+    val memoryTitle: String? = null,
+    val memoryContent: String? = null,
+    val memoryCategory: MemoryCategory = MemoryCategory.INTEL,
+    val hasRoutineObservation: Boolean = false,
+    val routineActivitySummary: String? = null,
+    val routinePreferenceCue: String? = null,
+    val kgEntities: List<Triple<String, String, String>> = emptyList(),
+    val kgEdges: List<Triple<String, String, String>> = emptyList(),
+)
+
 data class FirebaseDiagnostics(
     val initialized: Boolean,
     val projectId: String,
     val applicationId: String,
     val firebaseAppId: String,
     val dbVersion: Int,
+    val buildType: String = "",
+    val appCheckProvider: String = "",
+    val signingSha1: String = "",
+    val signingSha256: String = "",
 )
 
 sealed interface DataUiState<out T> {

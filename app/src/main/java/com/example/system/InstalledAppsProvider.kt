@@ -25,7 +25,7 @@ object InstalledAppsProvider {
                 .mapNotNull { info ->
                     val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
                     if (pkg == ownPkg) return@mapNotNull null
-                    val label = info.loadLabel(pm)?.toString()?.trim().orEmpty().ifEmpty { pkg }
+                    val label = info.loadLabel(pm).toString().trim().ifEmpty { pkg }
                     val icon = runCatching { drawableToBitmap(info.loadIcon(pm), iconSizePx) }.getOrNull()
                     InstalledAppInfo(packageName = pkg, label = label, icon = icon)
                 }

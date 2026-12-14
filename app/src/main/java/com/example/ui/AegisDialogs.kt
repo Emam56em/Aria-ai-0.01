@@ -63,14 +63,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.AegisCopy
 import com.example.model.AegisLanguage
+import com.example.model.AgentRunItem
+import com.example.model.AgentStepItem
+import com.example.model.AgentStepStatus
 import com.example.model.ChatThread
 import com.example.model.MemoryCategory
 import com.example.model.MemoryItem
 import com.example.model.MissionItem
 import com.example.model.MissionPriority
 import com.example.model.NoteItem
+import com.example.model.PendingAgentApproval
+import com.example.model.PluginType
 import com.example.model.ProtocolIconKey
 import com.example.model.ProtocolItem
+import com.example.model.SandboxPluginItem
 import com.example.ui.theme.AegisTheme
 
 fun protocolIconVector(key: ProtocolIconKey): ImageVector = when (key) {
@@ -185,7 +191,7 @@ fun ThreadsBottomSheet(
                             } else {
                                 AegisCopy.t(
                                     language,
-                                    "এখনো কোনো চ্যাট লগ নেই। আরিয়ার সাথে কথা বললে এখানে স্বয়ংক্রিয়ভাবে ডিভাইসে সেভ হবে।",
+                                    "এখনো কোনো চ্যাট লগ নেই। এজিসের সাথে কথা বললে এখানে স্বয়ংক্রিয়ভাবে ডিভাইসে সেভ হবে।",
                                     "No saved logs yet. Start speaking or typing to save sessions on this device.",
                                 )
                             },
@@ -557,12 +563,13 @@ fun MemoryEditorDialog(
     language: AegisLanguage,
     existing: MemoryItem?,
     onDismiss: () -> Unit,
-    onSave: (title: String, content: String, category: MemoryCategory, pinned: Boolean) -> Unit,
+    onSave: (title: String, content: String, category: MemoryCategory, pinned: Boolean, isSensitive: Boolean) -> Unit,
 ) {
     var title by remember(existing) { mutableStateOf(existing?.title.orEmpty()) }
     var content by remember(existing) { mutableStateOf(existing?.content.orEmpty()) }
     var category by remember(existing) { mutableStateOf(MemoryCategory.fromWire(existing?.category)) }
     var pinned by remember(existing) { mutableStateOf(existing?.pinned ?: false) }
+    var isSensitive by remember(existing) { mutableStateOf(existing?.isSensitive ?: false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -591,7 +598,7 @@ fun MemoryEditorDialog(
                 OutlinedTextField(
                     value = content,
                     onValueChange = { if (it.length <= 1000) content = it },
-                    label = { Text(AegisCopy.t(language, "আরিয়া যা মনে রাখবে", "What Aria should remember")) },
+                    label = { Text(AegisCopy.t(language, "এজিস যা মনে রাখবে", "What Aegis should remember")) },
                     minLines = 3,
                     maxLines = 5,
                     modifier = Modifier
@@ -618,11 +625,33 @@ fun MemoryEditorDialog(
                     )
                     Switch(checked = pinned, onCheckedChange = { pinned = it })
                 }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = AegisCopy.t(language, "Keystore এনক্রিপশন (AES-256)", "Encrypt via Android Keystore"),
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Text(
+                            text = AegisCopy.t(language, "গোপন তথ্যের জন্য এনক্রিপ্টেড ভল্ট", "Encrypt payload at rest"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = isSensitive,
+                        onCheckedChange = { isSensitive = it },
+                        modifier = Modifier.testTag("memory_sensitive_switch"),
+                    )
+                }
             }
         },
         confirmButton = {
             Button(
-                onClick = { onSave(title.trim(), content.trim(), category, pinned) },
+                onClick = { onSave(title.trim(), content.trim(), category, pinned, isSensitive) },
                 enabled = title.trim().isNotEmpty() && content.trim().isNotEmpty(),
                 modifier = Modifier.testTag("memory_save_button"),
             ) {
@@ -713,6 +742,331 @@ fun ProtocolEditorDialog(
                 onClick = { onSave(codeName.trim().ifEmpty { "AR-X" }, title.trim(), prompt.trim(), iconKey) },
                 enabled = title.trim().isNotEmpty() && prompt.trim().isNotEmpty(),
                 modifier = Modifier.testTag("protocol_save_button"),
+            ) {
+                Text(AegisCopy.t(language, "সংরক্ষণ", "Save"))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(AegisCopy.t(language, "বাতিল", "Cancel"))
+            }
+        },
+    )
+}
+
+@Composable
+fun AgentApprovalDialog(
+    language: AegisLanguage,
+    approval: PendingAgentApproval,
+    onDecision: (Boolean) -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = { onDecision(false) },
+        containerColor = MaterialTheme.colorScheme.surface,
+        icon = {
+            Icon(
+                imageVector = Icons.Filled.Shield,
+                contentDescription = null,
+                tint = AegisTheme.extended.gold,
+            )
+        },
+        title = {
+            Text(
+                text = AegisCopy.t(language, "এজেন্ট অনুমতি যাচাই", "Agent Action Approval"),
+                style = MaterialTheme.typography.headlineSmall,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "${approval.riskLevel} • ${approval.toolName}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = AegisTheme.extended.gold,
+                )
+                Text(
+                    text = approval.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                if (approval.summary.isNotBlank()) {
+                    Text(
+                        text = approval.summary,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onDecision(true) },
+                modifier = Modifier.testTag("approval_approve_btn"),
+            ) {
+                Text(AegisCopy.t(language, "অনুমোদন দিন", "Approve"))
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = { onDecision(false) },
+                modifier = Modifier.testTag("approval_deny_btn"),
+            ) {
+                Text(AegisCopy.t(language, "বাতিল", "Deny"))
+            }
+        },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AgentTimelineSheet(
+    language: AegisLanguage,
+    isRunning: Boolean,
+    liveSteps: List<AgentStepItem>,
+    recentRuns: List<AgentRunItem>,
+    onDismiss: () -> Unit,
+    onRunGoal: (String) -> Unit,
+) {
+    var goalDraft by remember { mutableStateOf("") }
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surface,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "AUTONOMOUS ORCHESTRATOR",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Text(
+                text = AegisCopy.t(language, "মাল্টি-স্টেপ এজেন্ট টাইমলাইন", "Agent Execution Timeline"),
+                style = MaterialTheme.typography.headlineSmall,
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OutlinedTextField(
+                    value = goalDraft,
+                    onValueChange = { if (it.length <= 400) goalDraft = it },
+                    placeholder = { Text(AegisCopy.t(language, "যেমন: ব্যাটারি চেক করে PDF রিপোর্ট তৈরি করো", "Goal (e.g. Check battery & create PDF)…")) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("agent_goal_input"),
+                )
+                Button(
+                    onClick = {
+                        val g = goalDraft.trim()
+                        if (g.isNotEmpty()) {
+                            goalDraft = ""
+                            onRunGoal(g)
+                        }
+                    },
+                    enabled = goalDraft.trim().isNotEmpty() && !isRunning,
+                    modifier = Modifier.testTag("agent_run_btn"),
+                ) {
+                    Text(AegisCopy.t(language, "চালান", "Run"))
+                }
+            }
+
+            if (liveSteps.isNotEmpty()) {
+                Text(
+                    text = AegisCopy.t(language, "চলমান ধাপসমূহ", "LIVE EXECUTION STEPS"),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = AegisTheme.extended.gold,
+                )
+                liveSteps.forEach { step ->
+                    val statusColor = when (step.status) {
+                        AgentStepStatus.VERIFIED, AgentStepStatus.RECOVERED -> AegisTheme.extended.emerald
+                        AgentStepStatus.FAILED -> AegisTheme.extended.crimson
+                        AgentStepStatus.AWAITING_APPROVAL, AgentStepStatus.RUNNING -> AegisTheme.extended.gold
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = AegisTheme.extended.glassCard,
+                        border = BorderStroke(0.8.dp, statusColor.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(
+                                text = "${step.toolName} • ${step.status.name}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = statusColor,
+                            )
+                            Text(
+                                text = step.detail.ifBlank { step.summary },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                }
+            }
+
+            LazyColumn(
+                modifier = Modifier.heightIn(max = 260.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(recentRuns.take(10), key = { it.id }) { run ->
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = AegisTheme.extended.glassCard,
+                        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "${run.providerTag} • ${run.status}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                Text(
+                                    text = "${run.steps.size} steps",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AegisTheme.extended.mutedText,
+                                )
+                            }
+                            Text(
+                                text = run.goal,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (run.finalResult.isNotBlank()) {
+                                Text(
+                                    text = run.finalResult,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun PluginEditorDialog(
+    language: AegisLanguage,
+    existing: SandboxPluginItem?,
+    onDismiss: () -> Unit,
+    onSave: (name: String, description: String, type: PluginType, endpointOrAction: String, templatePayload: String) -> Unit,
+) {
+    var name by remember(existing) { mutableStateOf(existing?.name.orEmpty()) }
+    var description by remember(existing) { mutableStateOf(existing?.description.orEmpty()) }
+    var type by remember(existing) { mutableStateOf(existing?.pluginType ?: PluginType.PROMPT_MACRO) }
+    var endpoint by remember(existing) { mutableStateOf(existing?.endpointOrAction.orEmpty()) }
+    var payload by remember(existing) { mutableStateOf(existing?.templatePayload.orEmpty()) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = {
+            Text(
+                text = if (existing == null) {
+                    AegisCopy.t(language, "নতুন স্যান্ডবক্স প্লাগইন", "New Sandbox Plugin")
+                } else {
+                    AegisCopy.t(language, "প্লাগইন সম্পাদনা", "Edit Plugin")
+                },
+                style = MaterialTheme.typography.headlineSmall,
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { if (it.length <= 80) name = it },
+                    label = { Text(AegisCopy.t(language, "নাম", "Plugin name")) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("plugin_name_input"),
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PluginType.entries.forEach { t ->
+                        FilterChip(
+                            selected = type == t,
+                            onClick = { type = t },
+                            label = {
+                                Text(
+                                    when (t) {
+                                        PluginType.PROMPT_MACRO -> AegisCopy.t(language, "প্রম্পট ম্যাক্রো", "Prompt Macro")
+                                        PluginType.INTENT_SHORTCUT -> AegisCopy.t(language, "অ্যাপ শর্টকাট", "Intent URL")
+                                        PluginType.HTTPS_WEBHOOK -> AegisCopy.t(language, "HTTPS ওয়েবহুক", "HTTPS Webhook")
+                                    },
+                                )
+                            },
+                        )
+                    }
+                }
+                OutlinedTextField(
+                    value = endpoint,
+                    onValueChange = { if (it.length <= 500) endpoint = it },
+                    label = {
+                        Text(
+                            when (type) {
+                                PluginType.HTTPS_WEBHOOK -> "HTTPS URL (https://...)"
+                                PluginType.INTENT_SHORTCUT -> "URL (https://, geo:, mailto:)"
+                                PluginType.PROMPT_MACRO -> AegisCopy.t(language, "ম্যাক্রো ট্রিগার / প্রম্পট", "Macro prompt template")
+                            },
+                        )
+                    },
+                    singleLine = type != PluginType.PROMPT_MACRO,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("plugin_endpoint_input"),
+                )
+                OutlinedTextField(
+                    value = payload,
+                    onValueChange = { if (it.length <= 2000) payload = it },
+                    label = {
+                        Text(
+                            AegisCopy.t(
+                                language,
+                                "পেলোড টেমপ্লেট (ঐচ্ছিক, {{input}} ব্যবহারযোগ্য)",
+                                "Template payload (optional, supports {{input}})",
+                            ),
+                        )
+                    },
+                    minLines = 2,
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = description,
+                    onValueChange = { if (it.length <= 240) description = it },
+                    label = { Text(AegisCopy.t(language, "বর্ণনা", "Description")) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(name.trim(), description.trim(), type, endpoint.trim(), payload.trim()) },
+                enabled = name.trim().isNotEmpty() && endpoint.trim().isNotEmpty(),
+                modifier = Modifier.testTag("plugin_save_button"),
             ) {
                 Text(AegisCopy.t(language, "সংরক্ষণ", "Save"))
             }

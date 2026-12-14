@@ -1,5 +1,5 @@
 {
-  "name": "Aria AI",
+  "name": "Aegis AI",
   "description": "Personal bilingual (Bengali and English) Android AI assistant featuring streaming Gemini intelligence, expressive feminine neural voice with continuous foreground listening, live CameraX vision analysis, document understanding, image generation, real Android phone controls, live weather, persistent Room memory and notes, and AI productivity tools.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

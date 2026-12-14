@@ -10,9 +10,6 @@ data class ParsedAssistantReply(
 
 object ActionDirectiveParser {
     private val completeTagRegex = Regex("""\[\[ACTION\|([A-Z_]+)\|([^\|\]]*)\|([^\|\]]*)(?:\|([^\]]*))?\]\]""")
-    private val wakeWordRegex = Regex(
-        pattern = """(?i)\b(?:hello|hey|hi|ok|okay)\s+aria\b|(?i)^aria[,!\s]+|(?:হ্যালো|হে|ওহে|আরে)\s*(?:আরিয়া|আরিয়া)|^(?:আরিয়া|আরিয়া)[,!\s]+""",
-    )
 
     fun stripForStreaming(raw: String): String {
         val withoutCompleted = completeTagRegex.replace(raw, "")
@@ -48,18 +45,6 @@ object ActionDirectiveParser {
             displayText = cleaned.ifEmpty { raw.trim() },
             directive = directive,
         )
-    }
-
-    /**
-     * Checks whether [transcript] invokes the "Hello Aria" / "হ্যালো আরিয়া" wake phrase.
-     * Returns null if not triggered, empty string if only the wake phrase was spoken,
-     * or the stripped trailing command when spoken in a single utterance.
-     */
-    fun extractWakeWordCommand(transcript: String): String? {
-        val trimmed = transcript.trim()
-        if (trimmed.isEmpty()) return null
-        val match = wakeWordRegex.find(trimmed) ?: return null
-        return trimmed.substring(match.range.last + 1).trimStart(' ', ',', ':', '-', '।', '.', '!', '?').trim()
     }
 
     fun cleanForSpeech(text: String, maxChars: Int = 950): String {

@@ -26,6 +26,8 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
@@ -61,11 +63,14 @@ import androidx.compose.ui.unit.dp
 import com.example.data.AegisCopy
 import com.example.model.AegisLanguage
 import com.example.model.DataUiState
+import com.example.model.KnowledgeEdgeItem
+import com.example.model.KnowledgeEntityItem
 import com.example.model.MemoryCategory
 import com.example.model.MemoryItem
 import com.example.model.MissionItem
 import com.example.model.MissionPriority
 import com.example.model.NoteItem
+import com.example.model.RoutineSignalItem
 import com.example.ui.components.AegisGlassCard
 import com.example.ui.theme.AegisTheme
 import java.util.Locale
@@ -76,6 +81,7 @@ fun VaultScreen(
     missionsState: DataUiState<List<MissionItem>>,
     memoriesState: DataUiState<List<MemoryItem>>,
     notesState: DataUiState<List<NoteItem>>,
+    routineSignalsState: DataUiState<List<RoutineSignalItem>> = DataUiState.Success(emptyList()),
     onBack: () -> Unit,
     onAddMission: () -> Unit,
     onEditMission: (MissionItem) -> Unit,
@@ -85,10 +91,14 @@ fun VaultScreen(
     onEditMemory: (MemoryItem) -> Unit,
     onToggleMemoryPin: (MemoryItem) -> Unit,
     onDeleteMemory: (MemoryItem) -> Unit,
+    onDeleteRoutineSignal: (String) -> Unit = {},
     onAddNote: () -> Unit,
     onEditNote: (NoteItem) -> Unit,
     onToggleNotePin: (NoteItem) -> Unit,
     onDeleteNote: (NoteItem) -> Unit,
+    kgEntities: List<KnowledgeEntityItem> = emptyList(),
+    kgEdges: List<KnowledgeEdgeItem> = emptyList(),
+    onDeleteKgEntity: (String) -> Unit = {},
 ) {
     BackHandler(onBack = onBack)
     var sectionIndex by rememberSaveable { mutableIntStateOf(0) } // 0 = Tasks, 1 = Memory, 2 = Notes
@@ -99,6 +109,7 @@ fun VaultScreen(
     val missions = (missionsState as? DataUiState.Success)?.data.orEmpty()
     val memories = (memoriesState as? DataUiState.Success)?.data.orEmpty()
     val notes = (notesState as? DataUiState.Success)?.data.orEmpty()
+    val routineSignals = (routineSignalsState as? DataUiState.Success)?.data.orEmpty()
     val pendingCount = remember(missions) { missions.count { !it.completed } }
     val normalizedQuery = remember(searchQuery) { searchQuery.trim().lowercase(Locale.getDefault()) }
 
@@ -114,7 +125,7 @@ fun VaultScreen(
         ) {
             Spacer(Modifier.height(10.dp))
             Text(
-                text = "ARIA PERSONAL ARCHIVE",
+                text = "AEGIS PERSONAL ARCHIVE",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.primary,
             )
@@ -231,8 +242,8 @@ fun VaultScreen(
                                     title = AegisCopy.t(language, "কোনো কাজ বা রিমাইন্ডার নেই", "No tasks or reminders"),
                                     subtitle = AegisCopy.t(
                                         language,
-                                        "নিচের + বাটনে চাপুন অথবা আরিয়াকে বলুন: \"আমার জন্য একটি কাজ যোগ করো\"।",
-                                        "Tap + below or ask Aria in chat to add a task or reminder.",
+                                        "নিচের + বাটনে চাপুন অথবা এজিসকে বলুন: \"আমার জন্য একটি কাজ যোগ করো\"।",
+                                        "Tap + below or ask Aegis in chat to add a task or reminder.",
                                     ),
                                 )
                             } else {
@@ -259,8 +270,8 @@ fun VaultScreen(
                     Text(
                         text = AegisCopy.t(
                             language,
-                            "এখানে সংরক্ষিত তথ্যগুলো আরিয়া প্রতিটি উত্তরে মনে রেখে ব্যবহার করে।",
-                            "Facts saved here are actively injected into Aria AI's context.",
+                            "এজিস প্রতিদিন আপনার কাজের ধরণ, পছন্দ-অপছন্দ ও সময়ভিত্তিক রুটিন নিজে থেকেই শেখে এবং প্রতি উত্তরে প্রয়োগ করে।",
+                            "Aegis continuously learns your work style, likes, dislikes, and daily routines and adapts every reply.",
                         ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -298,14 +309,33 @@ fun VaultScreen(
                                     catOk && queryOk
                                 }
                             }
-                            if (filtered.isEmpty()) {
+                            val visibleRoutines = remember(routineSignals, memoryCategoryFilter, normalizedQuery) {
+                                if (memoryCategoryFilter != null && memoryCategoryFilter != MemoryCategory.ROUTINE) {
+                                    emptyList()
+                                } else {
+                                    routineSignals.filter { r ->
+                                        normalizedQuery.isEmpty() ||
+                                            r.activitySummary.lowercase(Locale.getDefault()).contains(normalizedQuery) ||
+                                            r.preferenceNote.lowercase(Locale.getDefault()).contains(normalizedQuery)
+                                    }
+                                }
+                            }
+                            val visibleEntities = remember(kgEntities, normalizedQuery) {
+                                kgEntities.filter { ent ->
+                                    normalizedQuery.isEmpty() ||
+                                        ent.name.lowercase(Locale.getDefault()).contains(normalizedQuery) ||
+                                        ent.entityType.lowercase(Locale.getDefault()).contains(normalizedQuery) ||
+                                        ent.summary.lowercase(Locale.getDefault()).contains(normalizedQuery)
+                                }
+                            }
+                            if (filtered.isEmpty() && visibleRoutines.isEmpty() && visibleEntities.isEmpty()) {
                                 EmptyVaultCard(
                                     icon = Icons.Filled.Psychology,
                                     title = AegisCopy.t(language, "মেমোরি ভল্ট খালি", "Memory vault is empty"),
                                     subtitle = AegisCopy.t(
                                         language,
-                                        "আপনার লক্ষ্য, প্রজেক্ট বা পছন্দ যোগ করুন—তাহলে আরিয়া আপনার মতো করে সহায়তা করতে পারবে।",
-                                        "Save your goals, projects, or preferences so Aria personalizes every reply.",
+                                        "এজিসের সাথে কথা বললেই ও আপনার কাজের ধরণ, পছন্দ-অপছন্দ ও দৈনন্দিন রুটিন নিজে থেকে শিখে নেবে—অথবা নিচের + বাটনে যোগ করুন।",
+                                        "Just talk with Aegis and it will learn your habits, preferences, and daily routines automatically—or tap + to add one.",
                                     ),
                                 )
                             } else {
@@ -313,6 +343,50 @@ fun VaultScreen(
                                     contentPadding = PaddingValues(bottom = 96.dp, top = 4.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
+                                    if (visibleRoutines.isNotEmpty()) {
+                                        item(key = "adaptive_routines_header") {
+                                            Text(
+                                                text = AegisCopy.t(
+                                                    language,
+                                                    "দৈনন্দিন সময়ভিত্তিক রুটিন (${visibleRoutines.size})",
+                                                    "LEARNED TIME-OF-DAY ROUTINES (${visibleRoutines.size})",
+                                                ),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = AegisTheme.extended.gold,
+                                                modifier = Modifier.padding(top = 4.dp),
+                                            )
+                                        }
+                                        items(visibleRoutines, key = { "routine_${it.id}" }) { signal ->
+                                            RoutineSignalCard(
+                                                language = language,
+                                                signal = signal,
+                                                onDelete = { onDeleteRoutineSignal(signal.id) },
+                                            )
+                                        }
+                                    }
+                                    if (visibleEntities.isNotEmpty()) {
+                                        item(key = "kg_header") {
+                                            Text(
+                                                text = AegisCopy.t(
+                                                    language,
+                                                    "পার্সোনাল নলেজ গ্রাফ (${visibleEntities.size})",
+                                                    "PERSONAL KNOWLEDGE GRAPH (${visibleEntities.size})",
+                                                ),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = AegisTheme.extended.violetBright,
+                                                modifier = Modifier.padding(top = 6.dp),
+                                            )
+                                        }
+                                        items(visibleEntities, key = { "kg_${it.id}" }) { entity ->
+                                            KnowledgeEntityCard(
+                                                language = language,
+                                                entity = entity,
+                                                allEntities = kgEntities,
+                                                allEdges = kgEdges,
+                                                onDelete = { onDeleteKgEntity(entity.id) },
+                                            )
+                                        }
+                                    }
                                     items(filtered, key = { it.id }) { mem ->
                                         MemoryCard(
                                             language = language,
@@ -346,8 +420,8 @@ fun VaultScreen(
                                     title = AegisCopy.t(language, "কোনো নোট নেই", "No notes saved yet"),
                                     subtitle = AegisCopy.t(
                                         language,
-                                        "নিচের + বাটনে ট্যাপ করে ব্যক্তিগত নোট লিখুন অথবা আরিয়াকে নোট সেভ করতে বলুন।",
-                                        "Tap + below to create a note or ask Aria in chat to save one.",
+                                        "নিচের + বাটনে ট্যাপ করে ব্যক্তিগত নোট লিখুন অথবা এজিসকে নোট সেভ করতে বলুন।",
+                                        "Tap + below to create a note or ask Aegis in chat to save one.",
                                     ),
                                 )
                             } else {
@@ -633,6 +707,15 @@ private fun MemoryCard(
                         color = AegisTheme.extended.gold,
                     )
                 }
+                if (item.isSensitive) {
+                    Spacer(Modifier.width(8.dp))
+                    Icon(
+                        imageVector = Icons.Filled.Lock,
+                        contentDescription = AegisCopy.t(language, "এনক্রিপ্টেড মেমোরি", "Encrypted with Android Keystore"),
+                        tint = AegisTheme.extended.emerald,
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
                 Spacer(Modifier.weight(1f))
                 IconButton(onClick = onTogglePin, modifier = Modifier.size(40.dp)) {
                     Icon(
@@ -663,6 +746,144 @@ private fun MemoryCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(end = 10.dp),
             )
+        }
+    }
+}
+
+@Composable
+private fun RoutineSignalCard(
+    language: AegisLanguage,
+    signal: RoutineSignalItem,
+    onDelete: () -> Unit,
+) {
+    val windowLabel = AegisCopy.timeBucketLabel(language, signal.timeBucket)
+    AegisGlassCard(
+        accentBorder = AegisTheme.extended.cyanHairline,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Filled.Schedule,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(14.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = "$windowLabel • ~${"%02d:00".format(Locale.US, signal.typicalHour24)} (${signal.occurrences}x)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+                Spacer(Modifier.weight(1f))
+                IconButton(onClick = onDelete, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        imageVector = Icons.Outlined.DeleteOutline,
+                        contentDescription = AegisCopy.t(language, "রুটিন মুছুন", "Delete routine"),
+                        tint = AegisTheme.extended.mutedText,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            Text(
+                text = signal.activitySummary,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(end = 10.dp),
+            )
+            if (signal.preferenceNote.isNotBlank() || signal.dayMask.isNotBlank()) {
+                val detail = buildString {
+                    if (signal.preferenceNote.isNotBlank()) append(signal.preferenceNote)
+                    if (signal.dayMask.isNotBlank()) {
+                        if (isNotEmpty()) append(" • ")
+                        append(signal.dayMask)
+                    }
+                }
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(end = 10.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun KnowledgeEntityCard(
+    language: AegisLanguage,
+    entity: KnowledgeEntityItem,
+    allEntities: List<KnowledgeEntityItem>,
+    allEdges: List<KnowledgeEdgeItem>,
+    onDelete: () -> Unit,
+) {
+    val entityById = remember(allEntities) { allEntities.associateBy { it.id } }
+    val relations = remember(entity.id, allEdges, entityById) {
+        allEdges.filter { it.sourceEntityId == entity.id || it.targetEntityId == entity.id }.take(3).map { edge ->
+            if (edge.sourceEntityId == entity.id) {
+                "${edge.relation} -> ${entityById[edge.targetEntityId]?.name ?: edge.targetEntityId}"
+            } else {
+                "${entityById[edge.sourceEntityId]?.name ?: edge.sourceEntityId} -> ${edge.relation}"
+            }
+        }
+    }
+    AegisGlassCard(
+        accentBorder = AegisTheme.extended.violetHairline,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier.padding(start = 16.dp, end = 6.dp, top = 10.dp, bottom = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Filled.Hub,
+                    contentDescription = null,
+                    tint = AegisTheme.extended.violetBright,
+                    modifier = Modifier.size(14.dp),
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = entity.entityType,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = AegisTheme.extended.violetBright,
+                )
+                Spacer(Modifier.weight(1f))
+                IconButton(onClick = onDelete, modifier = Modifier.size(40.dp)) {
+                    Icon(
+                        imageVector = Icons.Outlined.DeleteOutline,
+                        contentDescription = AegisCopy.t(language, "নলেজ এন্টিটি মুছুন", "Delete graph node"),
+                        tint = AegisTheme.extended.mutedText,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            Text(
+                text = entity.name,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(end = 10.dp),
+            )
+            if (entity.summary.isNotBlank()) {
+                Text(
+                    text = entity.summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(end = 10.dp),
+                )
+            }
+            if (relations.isNotEmpty()) {
+                Text(
+                    text = relations.joinToString(" • "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(end = 10.dp),
+                )
+            }
         }
     }
 }

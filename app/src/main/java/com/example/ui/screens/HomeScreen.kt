@@ -93,7 +93,6 @@ fun HomeScreen(
     orbState: CoreOrbState,
     amplitude: Float,
     voiceServiceMode: VoiceServiceMode,
-    wakeWordEnabled: Boolean,
     telemetry: DeviceTelemetry,
     weatherState: WeatherUiState,
     isTorchOn: Boolean,
@@ -170,7 +169,7 @@ fun HomeScreen(
                 ) {
                     Column {
                         Text(
-                            text = "ARIA AI",
+                            text = "AEGIS AI",
                             style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.primary,
                         )
@@ -277,8 +276,8 @@ fun HomeScreen(
                             onClick = onOrbTap,
                             contentDescriptionText = AegisCopy.t(
                                 language,
-                                "আরিয়ার সাথে কথা বলতে ট্যাপ করুন",
-                                "Tap to speak with Aria AI",
+                                "এজিসের সাথে কথা বলতে ট্যাপ করুন",
+                                "Tap to speak with Aegis AI",
                             ),
                             modifier = Modifier.testTag("home_aria_orb"),
                         )
@@ -299,7 +298,7 @@ fun HomeScreen(
                                 AegisCopy.t(
                                     language,
                                     "দ্রুত কথা বলতে অর্বে ট্যাপ করুন — আমি শুনছি।",
-                                    "Tap the orb to speak — Aria is standing by.",
+                                    "Tap the orb to speak — Aegis is standing by.",
                                 )
                             },
                             style = MaterialTheme.typography.bodySmall,
@@ -550,9 +549,7 @@ fun HomeScreen(
                                     VoiceServiceMode.LISTENING -> AegisCopy.t(language, "চালু আছে", "Active")
                                     VoiceServiceMode.PAUSED -> AegisCopy.t(language, "বিরতিতে", "Paused")
                                     VoiceServiceMode.STOPPED -> AegisCopy.t(language, "বন্ধ আছে", "Standby")
-                                } + if (wakeWordEnabled) {
-                                    AegisCopy.t(language, " • ওয়েক-ওয়ার্ড", " • Wake word")
-                                } else "",
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

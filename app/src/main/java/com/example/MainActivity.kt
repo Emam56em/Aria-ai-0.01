@@ -64,7 +64,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -83,15 +85,20 @@ import com.example.model.MemoryItem
 import com.example.model.MissionItem
 import com.example.model.NoteItem
 import com.example.model.ProtocolItem
+import com.example.model.SandboxPluginItem
+import com.example.security.AndroidKeystoreCipher
 import com.example.system.DeviceActionExecutor
 import com.example.system.DeviceTelemetryMonitor
 import com.example.system.FlashlightController
 import com.example.system.VoiceController
 import com.example.system.WeatherRepository
 import com.example.ui.AegisViewModel
+import com.example.ui.AgentApprovalDialog
+import com.example.ui.AgentTimelineSheet
 import com.example.ui.MemoryEditorDialog
 import com.example.ui.MissionEditorDialog
 import com.example.ui.NoteEditorDialog
+import com.example.ui.PluginEditorDialog
 import com.example.ui.ProtocolEditorDialog
 import com.example.ui.ThreadsBottomSheet
 import com.example.ui.VisionSourceSheet
@@ -141,7 +148,7 @@ private fun AriaAppShell() {
                 val dao = AegisDatabase.getInstance(app).dao()
                 AegisViewModel(
                     appContext = app.applicationContext,
-                    localRepo = AegisLocalRepository(dao),
+                    localRepo = AegisLocalRepository(dao, AndroidKeystoreCipher()),
                     aiRepo = AegisAiRepository(),
                     preferences = AegisPreferences(app),
                     telemetryMonitor = DeviceTelemetryMonitor(app),
@@ -182,6 +189,7 @@ private fun AriaAppShell() {
     val missionsState by vm.missionsState.collectAsStateWithLifecycle()
     val notesState by vm.notesState.collectAsStateWithLifecycle()
     val protocolsState by vm.protocolsState.collectAsStateWithLifecycle()
+    val routineSignalsState by vm.routineSignalsState.collectAsStateWithLifecycle()
     val executedDirectiveKeys by vm.executedDirectiveKeys.collectAsStateWithLifecycle()
     val composerText by vm.composerText.collectAsStateWithLifecycle()
     val pendingAttachment by vm.pendingAttachment.collectAsStateWithLifecycle()
@@ -195,9 +203,34 @@ private fun AriaAppShell() {
     val visionResultState by vm.visionResultState.collectAsStateWithLifecycle()
     val imageGenState by vm.imageGenState.collectAsStateWithLifecycle()
     val toolTextState by vm.toolTextState.collectAsStateWithLifecycle()
+    val appCheckProbeStatus by vm.appCheckProbeStatus.collectAsStateWithLifecycle()
+    val isProbingAppCheck by vm.isProbingAppCheck.collectAsStateWithLifecycle()
+    val geminiLiveActive by vm.geminiLiveActive.collectAsStateWithLifecycle()
+    val geminiLiveConnecting by vm.geminiLiveConnecting.collectAsStateWithLifecycle()
+    val geminiLiveStatus by vm.geminiLiveStatus.collectAsStateWithLifecycle()
+    val geminiLiveInput by vm.geminiLiveInput.collectAsStateWithLifecycle()
+    val geminiLiveOutput by vm.geminiLiveOutput.collectAsStateWithLifecycle()
+    val pendingApproval by vm.pendingApproval.collectAsStateWithLifecycle()
+    val permissionHealth by vm.permissionHealth.collectAsStateWithLifecycle()
+    val secretVaultStatus by vm.secretVaultStatus.collectAsStateWithLifecycle()
+    val kgEntities by vm.kgEntitiesState.collectAsStateWithLifecycle()
+    val kgEdges by vm.kgEdgesState.collectAsStateWithLifecycle()
+    val agentRuns by vm.agentRunsState.collectAsStateWithLifecycle()
+    val auditEvents by vm.auditEventsState.collectAsStateWithLifecycle()
+    val plugins by vm.pluginsState.collectAsStateWithLifecycle()
+    val capturedNotifications by vm.capturedNotificationsState.collectAsStateWithLifecycle()
+    val liveAgentSteps by vm.liveAgentSteps.collectAsStateWithLifecycle()
+    val isAgentRunning by vm.isAgentRunning.collectAsStateWithLifecycle()
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        vm.refreshPermissionHealth()
+    }
 
     var showThreadsSheet by remember { mutableStateOf(false) }
     var showVisionSheet by remember { mutableStateOf(false) }
+    var showAgentTimelineSheet by remember { mutableStateOf(false) }
+    var showPluginDialog by remember { mutableStateOf(false) }
+    var editingPlugin by remember { mutableStateOf<SandboxPluginItem?>(null) }
     var editingMission by remember { mutableStateOf<MissionItem?>(null) }
     var showMissionDialog by remember { mutableStateOf(false) }
     var editingMemory by remember { mutableStateOf<MemoryItem?>(null) }
@@ -324,6 +357,53 @@ private fun AriaAppShell() {
         }
     }
 
+    // Zero-permission video picker for keyframe vision intelligence
+    val videoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia(),
+    ) { uri ->
+        if (uri != null) {
+            vm.analyzeVideoUri(context, uri)
+        }
+    }
+
+    // Zero-permission visual PDF picker (renders pages as bitmaps for multimodal Vision)
+    val pdfVisualPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            vm.analyzePdfVisualUri(context, uri)
+        }
+    }
+
+    // SystemScreen permission grant launchers
+    val systemMicGrantLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) {
+        vm.refreshPermissionHealth()
+    }
+    val systemCameraGrantLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) {
+        vm.refreshPermissionHealth()
+    }
+
+    val geminiLivePermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+    ) { granted ->
+        vm.refreshPermissionHealth()
+        if (granted) {
+            vm.startGeminiLive()
+        } else {
+            vm.notifyMessage(
+                AegisCopy.t(
+                    language,
+                    "জেমিনি লাইভ অডিওর জন্য মাইক্রোফোন অনুমতি প্রয়োজন।",
+                    "Microphone permission is required for Gemini Live audio.",
+                ),
+            )
+        }
+    }
+
     val launchDocumentPicker = {
         documentPickerLauncher.launch(
             arrayOf(
@@ -420,7 +500,6 @@ private fun AriaAppShell() {
                         orbState = orbState,
                         amplitude = voiceAmplitude,
                         voiceServiceMode = voiceServiceMode,
-                        wakeWordEnabled = localPrefs.wakeWordEnabled,
                         telemetry = telemetry,
                         weatherState = weatherState,
                         isTorchOn = isTorchOn,
@@ -479,6 +558,12 @@ private fun AriaAppShell() {
                         onCopiedFeedback = {
                             vm.notifyMessage(AegisCopy.t(language, "ক্লিপবোর্ডে কপি হয়েছে।", "Copied to clipboard."))
                         },
+                        aiProvider = localPrefs.aiProvider,
+                        agentModeEnabled = localPrefs.agentModeEnabled,
+                        isAgentRunning = isAgentRunning,
+                        onSelectAiProvider = { vm.setAiProvider(it) },
+                        onOpenAgentTimeline = { showAgentTimelineSheet = true },
+                        onRunAgentGoal = { vm.runAgentGoal(it) },
                     )
                     AegisTab.VISION -> VisionScreen(
                         language = language,
@@ -498,6 +583,14 @@ private fun AriaAppShell() {
                         onSpeakResult = { vm.speakPlainText(it) },
                         onContinueInChat = { bmp, prompt, reply -> vm.continueVisionInChat(bmp, prompt, reply) },
                         onNotify = { vm.notifyMessage(it) },
+                        accessibilityConnected = permissionHealth.accessibilityEnabled,
+                        onPickVideo = {
+                            videoPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly),
+                            )
+                        },
+                        onPickPdfVisual = { pdfVisualPickerLauncher.launch(arrayOf("application/pdf")) },
+                        onCaptureActiveScreen = { vm.captureAccessibilityScreen(navigateToVision = false) },
                     )
                     AegisTab.TOOLS -> ToolsScreen(
                         language = language,
@@ -524,12 +617,22 @@ private fun AriaAppShell() {
                         onRunSummarize = { text -> vm.runSummarize(text) },
                         onResetToolText = { vm.resetToolText() },
                         onNotify = { vm.notifyMessage(it) },
+                        plugins = plugins,
+                        onGeneratePdf = { title, body -> vm.generatePdfReport(title, body) },
+                        onAddPlugin = {
+                            editingPlugin = null
+                            showPluginDialog = true
+                        },
+                        onTogglePlugin = { vm.togglePluginEnabled(it) },
+                        onRunPlugin = { plugin, input -> vm.runPluginManually(plugin, input) },
+                        onDeletePlugin = { vm.deletePlugin(it) },
                     )
                     AegisTab.MISSIONS -> VaultScreen(
                         language = language,
                         missionsState = missionsState,
                         memoriesState = memoriesState,
                         notesState = notesState,
+                        routineSignalsState = routineSignalsState,
                         onBack = { vm.selectTab(AegisTab.HOME) },
                         onAddMission = {
                             editingMission = null
@@ -551,6 +654,7 @@ private fun AriaAppShell() {
                         },
                         onToggleMemoryPin = { vm.toggleMemoryPin(it) },
                         onDeleteMemory = { vm.deleteMemory(it) },
+                        onDeleteRoutineSignal = { vm.deleteRoutineSignal(it) },
                         onAddNote = {
                             editingNote = null
                             showNoteDialog = true
@@ -561,18 +665,21 @@ private fun AriaAppShell() {
                         },
                         onToggleNotePin = { vm.toggleNotePin(it) },
                         onDeleteNote = { vm.deleteNote(it) },
+                        kgEntities = kgEntities,
+                        kgEdges = kgEdges,
+                        onDeleteKgEntity = { vm.deleteKnowledgeEntity(it) },
                     )
                     AegisTab.VOICE -> VoiceAssistantScreen(
                         language = language,
                         orbState = orbState,
                         amplitude = voiceAmplitude,
                         serviceMode = voiceServiceMode,
-                        wakeWordEnabled = localPrefs.wakeWordEnabled,
                         isSpeaking = isSpeaking,
                         isSynthesizing = isSynthesizingVoice,
                         partialTranscript = partialTranscript,
                         lastUserTranscript = lastUserTranscript,
                         lastAssistantReply = lastAssistantReply,
+                        aiError = aiError,
                         voiceProfile = localPrefs.voiceProfile,
                         voiceEmotion = localPrefs.voiceEmotion,
                         onBack = { vm.selectTab(AegisTab.HOME) },
@@ -582,8 +689,23 @@ private fun AriaAppShell() {
                         onStopContinuous = { vm.stopContinuousListening() },
                         onInterruptAndListen = { vm.interruptAndListen() },
                         onSingleTapOrb = triggerVoice,
-                        onToggleWakeWord = { vm.setWakeWordEnabled(it) },
                         onOpenVoiceStudio = { vm.selectTab(AegisTab.SYSTEM) },
+                        onDismissError = { vm.dismissAiError() },
+                        geminiLiveActive = geminiLiveActive,
+                        geminiLiveConnecting = geminiLiveConnecting,
+                        geminiLiveStatus = geminiLiveStatus,
+                        geminiLiveInput = geminiLiveInput,
+                        geminiLiveOutput = geminiLiveOutput,
+                        onStartGeminiLive = {
+                            val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) ==
+                                PackageManager.PERMISSION_GRANTED
+                            if (granted) {
+                                vm.startGeminiLive()
+                            } else {
+                                geminiLivePermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                            }
+                        },
+                        onStopGeminiLive = { vm.stopGeminiLive() },
                     )
                     AegisTab.PHONE_CONTROL -> PhoneControlScreen(
                         language = language,
@@ -605,11 +727,31 @@ private fun AriaAppShell() {
                         onOpenMaps = { vm.notifyMessage(DeviceActionExecutor.openMaps(context, "", isBn)) },
                         onOpenBrowser = { vm.notifyMessage(DeviceActionExecutor.openBrowser(context, "", isBn)) },
                         onOpenCamera = { vm.notifyMessage(DeviceActionExecutor.openCameraApp(context, isBn)) },
-                        onOpenAlarm = { vm.notifyMessage(DeviceActionExecutor.launchAlarm(context, "Aria AI", "", isBn)) },
+                        onOpenAlarm = { vm.notifyMessage(DeviceActionExecutor.launchAlarm(context, "Aegis AI", "", isBn)) },
                         onPickFile = launchDocumentPicker,
                         onShareDeviceSummary = { vm.shareDeviceSummary() },
                         onLaunchApp = { vm.launchInstalledApp(it) },
                         onToggleFavoriteApp = { vm.toggleFavoriteApp(it) },
+                        permissionHealth = permissionHealth,
+                        capturedNotifications = capturedNotifications,
+                        onOpenAccessibilitySettings = { vm.notifyMessage(DeviceActionExecutor.openAccessibilitySettings(context, isBn)) },
+                        onCaptureScreen = { vm.captureAccessibilityScreen(navigateToVision = true) },
+                        onReplyNotification = { notif, txt -> vm.replyToCapturedNotification(notif, txt) },
+                        onDeleteNotification = { vm.deleteCapturedNotification(it) },
+                        onClearNotifications = { vm.clearCapturedNotifications() },
+                        onDialPhone = { num -> vm.notifyMessage(DeviceActionExecutor.dialPhoneNumber(context, num, isBn)) },
+                        onComposeSms = { num, msg -> vm.notifyMessage(DeviceActionExecutor.composeSms(context, num, msg, isBn)) },
+                        onAddCalendarEvent = { title ->
+                            vm.notifyMessage(
+                                DeviceActionExecutor.insertCalendarEvent(
+                                    context = context,
+                                    title = title,
+                                    description = "Created via Aegis AI",
+                                    startMillis = System.currentTimeMillis() + 3_600_000L,
+                                    isBn = isBn,
+                                ),
+                            )
+                        },
                     )
                     AegisTab.PROTOCOLS -> ProtocolsScreen(
                         language = language,
@@ -637,6 +779,8 @@ private fun AriaAppShell() {
                         isTestingVoice = isSpeaking && speakingMessageId == "voice_test",
                         telemetry = telemetry,
                         diagnostics = vm.diagnostics,
+                        appCheckProbeStatus = appCheckProbeStatus,
+                        isProbingAppCheck = isProbingAppCheck,
                         threadCount = allThreads.size,
                         memoryCount = allMemories.size,
                         missionCount = allMissions.size,
@@ -646,6 +790,7 @@ private fun AriaAppShell() {
                             val diag = BuiltinProtocols.all.first { it.id == "diagnostic" }
                             vm.launchProtocol(AegisCopy.t(language, diag.promptBn, diag.promptEn))
                         },
+                        onTestAppCheck = { vm.testAppCheckLive() },
                         onSaveCallSign = { vm.updateSettings(callSign = it, showToast = true) },
                         onSelectLanguage = { vm.updateSettings(newLanguage = it) },
                         onSelectTone = { vm.updateSettings(tone = it) },
@@ -655,6 +800,25 @@ private fun AriaAppShell() {
                         onToggleVoiceAutoSpeak = { vm.updateSettings(voiceEnabled = it) },
                         onSpeechRateChange = { vm.updateSpeechRate(it) },
                         onTestVoice = { vm.testVoicePlayback() },
+                        onCopyDiagnosticsFeedback = {
+                            vm.notifyMessage(
+                                AegisCopy.t(language, "সাইনিং ও ডায়াগনস্টিক কপি হয়েছে।", "Signing & diagnostics copied."),
+                            )
+                        },
+                        aiProvider = localPrefs.aiProvider,
+                        agentModeEnabled = localPrefs.agentModeEnabled,
+                        permissionHealth = permissionHealth,
+                        secretVaultStatus = secretVaultStatus,
+                        auditEvents = auditEvents,
+                        onSelectAiProvider = { vm.setAiProvider(it) },
+                        onToggleAgentMode = { vm.setAgentModeEnabled(it) },
+                        onGrantMicPermission = { systemMicGrantLauncher.launch(Manifest.permission.RECORD_AUDIO) },
+                        onGrantCameraPermission = { systemCameraGrantLauncher.launch(Manifest.permission.CAMERA) },
+                        onOpenNotificationAccess = { vm.notifyMessage(DeviceActionExecutor.openNotificationAccessSettings(context, isBn)) },
+                        onOpenAccessibilitySettings = { vm.notifyMessage(DeviceActionExecutor.openAccessibilitySettings(context, isBn)) },
+                        onSaveApiKey = { provider, key -> vm.saveApiKey(provider, key) },
+                        onClearApiKey = { provider -> vm.clearApiKey(provider) },
+                        onClearAuditEvents = { vm.clearAuditEvents() },
                     )
                 }
             }
@@ -822,13 +986,14 @@ private fun AriaAppShell() {
             language = language,
             existing = editingMemory,
             onDismiss = { showMemoryDialog = false },
-            onSave = { title, content, category, pinned ->
+            onSave = { title, content, category, pinned, isSensitive ->
                 vm.saveMemory(
                     existingId = editingMemory?.id,
                     title = title,
                     content = content,
                     category = category,
                     pinned = pinned,
+                    isSensitive = isSensitive,
                 )
                 showMemoryDialog = false
             },
@@ -866,6 +1031,44 @@ private fun AriaAppShell() {
                     iconKey = iconKey,
                 )
                 showProtocolDialog = false
+            },
+        )
+    }
+
+    pendingApproval?.let { approval ->
+        AgentApprovalDialog(
+            language = language,
+            approval = approval,
+            onDecision = { approved -> vm.resolveAgentApproval(approved) },
+        )
+    }
+
+    if (showAgentTimelineSheet) {
+        AgentTimelineSheet(
+            language = language,
+            isRunning = isAgentRunning,
+            liveSteps = liveAgentSteps,
+            recentRuns = agentRuns,
+            onDismiss = { showAgentTimelineSheet = false },
+            onRunGoal = { goal -> vm.runAgentGoal(goal) },
+        )
+    }
+
+    if (showPluginDialog) {
+        PluginEditorDialog(
+            language = language,
+            existing = editingPlugin,
+            onDismiss = { showPluginDialog = false },
+            onSave = { name, description, type, endpointOrAction, templatePayload ->
+                vm.savePlugin(
+                    existingId = editingPlugin?.id,
+                    name = name,
+                    description = description,
+                    type = type,
+                    endpointOrAction = endpointOrAction,
+                    templatePayload = templatePayload,
+                )
+                showPluginDialog = false
             },
         )
     }

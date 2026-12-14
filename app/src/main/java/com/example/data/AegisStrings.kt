@@ -106,11 +106,11 @@ object AegisCopy {
     }
 
     fun voiceProfileLabel(lang: AegisLanguage, voice: VoiceProfile): String = when (voice) {
-        VoiceProfile.AOEDE -> t(lang, "অয়োডি • মধুর", "Aoede • Melodic")
-        VoiceProfile.VINDEMIATRIX -> t(lang, "ভিন্দেমিয়া • কোমল", "Vindemiatrix • Soft")
-        VoiceProfile.LEDA -> t(lang, "লেদা • প্রাণবন্ত", "Leda • Youthful")
-        VoiceProfile.ZEPHYR -> t(lang, "জেফার • মিষ্টি", "Zephyr • Bright")
-        VoiceProfile.KORE -> t(lang, "কোর • আভিজাত্য", "Kore • Poised")
+        VoiceProfile.AOEDE -> t(lang, "অয়োডি • মায়াময় মধুর", "Aoede • Melodic")
+        VoiceProfile.SULAFAT -> t(lang, "সুলাফাত • মিষ্টি ও কোমল", "Sulafat • Sweet & Soft")
+        VoiceProfile.LEDA -> t(lang, "লেদা • স্নিগ্ধ তরুণী", "Leda • Sweet Youthful")
+        VoiceProfile.DESPINA -> t(lang, "দেসপিনা • মৃদু ও আন্তরিক", "Despina • Smooth & Tender")
+        VoiceProfile.ZEPHYR -> t(lang, "জেফার • কোমল উজ্জ্বল", "Zephyr • Bright & Sweet")
     }
 
     fun voiceEmotionLabel(lang: AegisLanguage, emotion: VoiceEmotion): String = when (emotion) {
@@ -129,6 +129,8 @@ object AegisCopy {
     fun visionModeLabel(lang: AegisLanguage, mode: VisionMode): String = when (mode) {
         VisionMode.DESCRIBE -> t(lang, "বর্ণনা", "Describe")
         VisionMode.OCR -> t(lang, "টেক্সট (OCR)", "Read Text")
+        VisionMode.OBJECTS -> t(lang, "বস্তু শনাক্ত", "Objects")
+        VisionMode.VIDEO -> t(lang, "ভিডিও", "Video")
         VisionMode.DOCUMENT -> t(lang, "ডকুমেন্ট", "Document")
         VisionMode.SCREENSHOT -> t(lang, "স্ক্রিনশট", "Screenshot")
     }
@@ -144,6 +146,16 @@ object AegisCopy {
             "এই ছবিতে থাকা সমস্ত লেখা (বাংলা, ইংরেজি বা সংখ্যা) সঠিকভাবে বের করে পড়ো এবং পরিষ্কারভাবে সাজিয়ে দাও।",
             "Extract and transcribe all visible text (Bengali, English, numbers) accurately and cleanly.",
         )
+        VisionMode.OBJECTS -> t(
+            lang,
+            "এই ছবিতে দৃশ্যমান প্রতিটি প্রধান বস্তু, ব্র্যান্ড, যন্ত্র বা চিহ্ন চিহ্নিত করে তাদের অবস্থান ও ভূমিকা তালিকাভুক্ত করো।",
+            "Identify all distinct objects, labels, devices, or landmarks visible in this frame with positions and purpose.",
+        )
+        VisionMode.VIDEO -> t(
+            lang,
+            "ভিডিও থেকে নেওয়া এই মূল ফ্রেমগুলো ধারাবাহিকভাবে বিশ্লেষণ করে কী ঘটছে, সময়ক্রম ও মূল তথ্য ব্যাখ্যা করো।",
+            "Analyze these sequential video keyframes chronologically and explain what happens and key takeaways.",
+        )
         VisionMode.DOCUMENT -> t(
             lang,
             "এই ডকুমেন্টটি মনোযোগ দিয়ে পড়ে মূল বিষয়বস্তু, গুরুত্বপূর্ণ তারিখ/সংখ্যা এবং সহজ সারাংশ তুলে ধরো।",
@@ -154,6 +166,14 @@ object AegisCopy {
             "এই স্ক্রিনশটটি বিশ্লেষণ করো, এতে কী দেখানো হচ্ছে ব্যাখ্যা করো এবং প্রয়োজনীয় পরবর্তী পদক্ষেপ বলো।",
             "Analyze this screenshot, explain what it shows, and recommend any helpful next steps.",
         )
+    }
+
+    fun providerLabel(lang: AegisLanguage, provider: com.example.model.AiProviderChoice): String = when (provider) {
+        com.example.model.AiProviderChoice.AUTO -> t(lang, "স্মার্ট অটো", "Smart Auto")
+        com.example.model.AiProviderChoice.GEMINI -> "Gemini"
+        com.example.model.AiProviderChoice.OPENAI -> "OpenAI"
+        com.example.model.AiProviderChoice.CLAUDE -> "Claude"
+        com.example.model.AiProviderChoice.OFFLINE -> t(lang, "লোকাল অফলাইন", "Local Offline")
     }
 
     fun weatherConditionLabel(lang: AegisLanguage, code: Int): String = when (code) {
@@ -177,9 +197,22 @@ object AegisCopy {
 
     fun memoryCategoryLabel(lang: AegisLanguage, cat: MemoryCategory): String = when (cat) {
         MemoryCategory.IDENTITY -> t(lang, "পরিচয়", "Identity")
+        MemoryCategory.WORK_STYLE -> t(lang, "কাজের ধরণ", "Work Style")
+        MemoryCategory.ROUTINE -> t(lang, "দৈনন্দিন রুটিন", "Routine")
+        MemoryCategory.PREFERENCE -> t(lang, "পছন্দ ও চাওয়া", "Likes & Wants")
+        MemoryCategory.DISLIKE -> t(lang, "অপছন্দ", "Dislikes")
         MemoryCategory.PROJECT -> t(lang, "প্রজেক্ট", "Project")
-        MemoryCategory.PREFERENCE -> t(lang, "পছন্দ", "Preference")
         MemoryCategory.INTEL -> t(lang, "তথ্য", "Intel")
+    }
+
+    fun timeBucketLabel(lang: AegisLanguage, bucket: String): String = when (bucket.uppercase()) {
+        "EARLY_MORNING" -> t(lang, "ভোরবেলা", "Early Morning")
+        "MORNING" -> t(lang, "সকাল", "Morning")
+        "AFTERNOON" -> t(lang, "দুপুর-বিকেল", "Afternoon")
+        "EVENING" -> t(lang, "সন্ধ্যা", "Evening")
+        "NIGHT" -> t(lang, "রাত", "Night")
+        "LATE_NIGHT" -> t(lang, "গভীর রাত", "Late Night")
+        else -> t(lang, "দৈনিক", "Daily")
     }
 
     fun priorityLabel(lang: AegisLanguage, priority: MissionPriority): String = when (priority) {

@@ -20,6 +20,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AccessibilityNew
 import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.AppSettingsAlt
 import androidx.compose.material.icons.filled.Apps
@@ -27,26 +29,36 @@ import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.BatteryStd
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.Calculate
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Event
 import androidx.compose.material.icons.filled.FlashlightOff
 import androidx.compose.material.icons.filled.FlashlightOn
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.ScreenshotMonitor
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -65,8 +77,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.AegisCopy
 import com.example.model.AegisLanguage
+import com.example.model.CapturedNotificationItem
 import com.example.model.DeviceTelemetry
 import com.example.model.InstalledAppInfo
+import com.example.model.PermissionHealthSnapshot
 import com.example.ui.components.AegisGlassCard
 import com.example.ui.theme.AegisTheme
 import java.util.Locale
@@ -105,10 +119,21 @@ fun PhoneControlScreen(
     onShareDeviceSummary: () -> Unit,
     onLaunchApp: (String) -> Unit,
     onToggleFavoriteApp: (String) -> Unit,
+    permissionHealth: PermissionHealthSnapshot = PermissionHealthSnapshot(),
+    capturedNotifications: List<CapturedNotificationItem> = emptyList(),
+    onOpenAccessibilitySettings: () -> Unit = {},
+    onCaptureScreen: () -> Unit = {},
+    onReplyNotification: (CapturedNotificationItem, String) -> Unit = { _, _ -> },
+    onDeleteNotification: (String) -> Unit = {},
+    onClearNotifications: () -> Unit = {},
+    onDialPhone: (String) -> Unit = {},
+    onComposeSms: (String, String) -> Unit = { _, _ -> },
+    onAddCalendarEvent: (String) -> Unit = {},
 ) {
     BackHandler(onBack = onBack)
     val extended = AegisTheme.extended
     var query by rememberSaveable { mutableStateOf("") }
+    var activeCommDialog by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         if (installedApps.isEmpty()) {
@@ -132,6 +157,9 @@ fun PhoneControlScreen(
         ControlTileSpec("camera", Icons.Filled.CameraAlt, AegisCopy.t(language, "ক্যামেরা", "Camera"), extended.violetBright, onOpenCamera),
         ControlTileSpec("alarm", Icons.Filled.Alarm, AegisCopy.t(language, "অ্যালার্ম", "Alarm"), extended.goldBright, onOpenAlarm),
         ControlTileSpec("file", Icons.Filled.FolderOpen, AegisCopy.t(language, "ফাইল", "Pick File"), extended.emerald, onPickFile),
+        ControlTileSpec("call", Icons.Filled.Call, AegisCopy.t(language, "কল ডায়াল", "Dial Call"), MaterialTheme.colorScheme.primary) { activeCommDialog = "CALL" },
+        ControlTileSpec("sms", Icons.Filled.Sms, AegisCopy.t(language, "SMS", "Compose SMS"), extended.emerald) { activeCommDialog = "SMS" },
+        ControlTileSpec("calendar", Icons.Filled.Event, AegisCopy.t(language, "ক্যালেন্ডার", "Calendar"), extended.gold) { activeCommDialog = "CALENDAR" },
         ControlTileSpec("notif", Icons.Filled.NotificationsActive, AegisCopy.t(language, "নোটিফিকেশন", "Notif Access"), extended.violet, onOpenNotificationAccess),
         ControlTileSpec("perms", Icons.Filled.AppSettingsAlt, AegisCopy.t(language, "অনুমতি", "Permissions"), extended.mutedText, onOpenAppPermissions),
         ControlTileSpec("settings", Icons.Filled.Settings, AegisCopy.t(language, "ফোন সেটিংস", "Settings"), MaterialTheme.colorScheme.onSurface, onOpenSettings),
@@ -298,6 +326,186 @@ fun PhoneControlScreen(
                 }
             }
 
+            // Accessibility Screen Intelligence Card (Opt-in)
+            item(key = "accessibility_card") {
+                AegisGlassCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    accentBorder = if (permissionHealth.accessibilityEnabled) extended.emerald.copy(alpha = 0.55f) else extended.violetHairline,
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Filled.AccessibilityNew,
+                                contentDescription = null,
+                                tint = if (permissionHealth.accessibilityEnabled) extended.emerald else extended.violetBright,
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = AegisCopy.t(language, "স্ক্রিন ইন্টেলিজেন্স (Accessibility)", "Accessibility Screen Intelligence"),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = if (permissionHealth.accessibilityEnabled) {
+                                        AegisCopy.t(language, "সক্রিয় • সক্রিয় স্ক্রিন টেক্সট বিশ্লেষণ প্রস্তুত", "Connected • Ready to summarize active window")
+                                    } else {
+                                        AegisCopy.t(language, "ঐচ্ছিক • শুধুমাত্র আপনি চাইলে Settings থেকে চালু করুন", "Optional • Enable manually in Android Settings")
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = onOpenAccessibilitySettings,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("control_accessibility_settings_btn"),
+                            ) {
+                                Text(AegisCopy.t(language, "সেটিংস খুলুন", "Open Settings"))
+                            }
+                            FilledTonalButton(
+                                onClick = onCaptureScreen,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("control_capture_screen_btn"),
+                            ) {
+                                Icon(Icons.Filled.ScreenshotMonitor, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(AegisCopy.t(language, "স্ক্রিন পড়ুন", "Read Screen"))
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Captured Notifications & Quick Reply
+            item(key = "notifications_card") {
+                AegisGlassCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    accentBorder = if (permissionHealth.notificationListenerEnabled) extended.cyanHairline else MaterialTheme.colorScheme.outline,
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = AegisCopy.t(language, "নোটিফিকেশন ও দ্রুত উত্তর", "Notifications & Quick Reply"),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = if (permissionHealth.notificationListenerEnabled) {
+                                        AegisCopy.t(language, "লিসেনার সক্রিয় • ${capturedNotifications.size}টি সংরক্ষিত", "Listener enabled • ${capturedNotifications.size} captured")
+                                    } else {
+                                        AegisCopy.t(language, "নোটিফিকেশন পড়তে অনুমতি চালু করুন", "Enable Notification Access to read & reply")
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            if (capturedNotifications.isNotEmpty()) {
+                                TextButton(onClick = onClearNotifications) {
+                                    Text(AegisCopy.t(language, "সব মুছুন", "Clear"))
+                                }
+                            } else {
+                                OutlinedButton(onClick = onOpenNotificationAccess) {
+                                    Text(AegisCopy.t(language, "চালু করুন", "Enable"))
+                                }
+                            }
+                        }
+                        capturedNotifications.take(5).forEach { notif ->
+                            var replyDraft by remember(notif.id) { mutableStateOf("") }
+                            AegisGlassCard(
+                                modifier = Modifier.fillMaxWidth(),
+                                cornerRadius = 12.dp,
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = "${notif.appLabel} • ${notif.title}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.weight(1f),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        IconButton(
+                                            onClick = { onDeleteNotification(notif.id) },
+                                            modifier = Modifier.size(32.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Delete,
+                                                contentDescription = AegisCopy.t(language, "মুছুন", "Delete"),
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    }
+                                    if (notif.text.isNotBlank()) {
+                                        Text(
+                                            text = notif.text,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    if (notif.canReply) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        ) {
+                                            OutlinedTextField(
+                                                value = replyDraft,
+                                                onValueChange = { if (it.length <= 280) replyDraft = it },
+                                                placeholder = { Text(AegisCopy.t(language, "অনুমোদিত উত্তর…", "Reply…")) },
+                                                singleLine = true,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            IconButton(
+                                                onClick = {
+                                                    val txt = replyDraft.trim()
+                                                    if (txt.isNotEmpty()) {
+                                                        replyDraft = ""
+                                                        onReplyNotification(notif, txt)
+                                                    }
+                                                },
+                                                enabled = replyDraft.trim().isNotEmpty(),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.AutoMirrored.Filled.Send,
+                                                    contentDescription = AegisCopy.t(language, "উত্তর পাঠান", "Send reply"),
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             // Installed apps section header & search
             item(key = "apps_header") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -416,5 +624,71 @@ fun PhoneControlScreen(
                 }
             }
         }
+    }
+
+    activeCommDialog?.let { mode ->
+        var primaryInput by remember(mode) { mutableStateOf("") }
+        var secondaryInput by remember(mode) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { activeCommDialog = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Text(
+                    when (mode) {
+                        "CALL" -> AegisCopy.t(language, "ফোন কল ডায়াল", "Dial Phone Number")
+                        "SMS" -> AegisCopy.t(language, "SMS বার্তা লিখুন", "Compose SMS")
+                        else -> AegisCopy.t(language, "ক্যালেন্ডার ইভেন্ট যোগ", "Add Calendar Event")
+                    },
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = primaryInput,
+                        onValueChange = { if (it.length <= 120) primaryInput = it },
+                        label = {
+                            Text(
+                                when (mode) {
+                                    "CALL", "SMS" -> AegisCopy.t(language, "ফোন নম্বর", "Phone number")
+                                    else -> AegisCopy.t(language, "ইভেন্ট শিরোনাম", "Event title")
+                                },
+                            )
+                        },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (mode == "SMS") {
+                        OutlinedTextField(
+                            value = secondaryInput,
+                            onValueChange = { if (it.length <= 500) secondaryInput = it },
+                            label = { Text(AegisCopy.t(language, "বার্তা", "Message text")) },
+                            minLines = 2,
+                            maxLines = 4,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        activeCommDialog = null
+                        when (mode) {
+                            "CALL" -> onDialPhone(primaryInput.trim())
+                            "SMS" -> onComposeSms(primaryInput.trim(), secondaryInput.trim())
+                            else -> onAddCalendarEvent(primaryInput.trim())
+                        }
+                    },
+                    enabled = primaryInput.trim().isNotEmpty(),
+                ) {
+                    Text(AegisCopy.t(language, "খুলুন", "Open"))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { activeCommDialog = null }) {
+                    Text(AegisCopy.t(language, "বাতিল", "Cancel"))
+                }
+            },
+        )
     }
 }

@@ -8,6 +8,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.provider.AlarmClock
+import android.provider.CalendarContract
 import android.provider.MediaStore
 import android.provider.Settings
 import androidx.core.content.FileProvider
@@ -36,11 +37,20 @@ object DeviceActionExecutor {
             TacticalActionType.OPEN_MAPS -> openMaps(context, directive.detail.ifBlank { directive.title }, isBn)
             TacticalActionType.OPEN_CALCULATOR -> openCalculator(context, isBn)
             TacticalActionType.OPEN_BROWSER -> openBrowser(context, directive.detail, isBn)
+            TacticalActionType.CALL -> dialPhoneNumber(context, directive.detail.ifBlank { directive.title }, isBn)
+            TacticalActionType.SMS -> composeSms(context, directive.extra.ifBlank { directive.title }, directive.detail, isBn)
+            TacticalActionType.CALENDAR -> insertCalendarEvent(
+                context = context,
+                title = directive.title,
+                description = directive.detail,
+                startMillis = System.currentTimeMillis() + 3_600_000L,
+                isBn = isBn,
+            )
             else -> if (isBn) "নির্দেশ প্রস্তুত।" else "Directive ready."
         }
     }
 
-    fun copyToClipboard(context: Context, text: String, label: String = "Aria AI") {
+    fun copyToClipboard(context: Context, text: String, label: String = "Aegis AI") {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
         clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
     }
@@ -51,7 +61,7 @@ object DeviceActionExecutor {
             putExtra(Intent.EXTRA_TEXT, text)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        val chooser = Intent.createChooser(sendIntent, "Aria AI").apply {
+        val chooser = Intent.createChooser(sendIntent, "Aegis AI").apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         runCatching { context.startActivity(chooser) }
@@ -64,7 +74,7 @@ object DeviceActionExecutor {
     ): String = withContext(Dispatchers.IO) {
         try {
             val outDir = File(context.cacheDir, "shared_images").apply { mkdirs() }
-            val outFile = File(outDir, "aria_image_${System.currentTimeMillis()}.png")
+            val outFile = File(outDir, "aegis_image_${System.currentTimeMillis()}.png")
             FileOutputStream(outFile).use { stream ->
                 bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
             }
@@ -75,7 +85,7 @@ object DeviceActionExecutor {
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            val chooser = Intent.createChooser(intent, "Aria AI").apply {
+            val chooser = Intent.createChooser(intent, "Aegis AI").apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(chooser)
@@ -96,7 +106,7 @@ object DeviceActionExecutor {
                 putExtra(AlarmClock.EXTRA_HOUR, hour)
                 putExtra(AlarmClock.EXTRA_MINUTES, minute)
             }
-            putExtra(AlarmClock.EXTRA_MESSAGE, label.ifBlank { "Aria AI" })
+            putExtra(AlarmClock.EXTRA_MESSAGE, label.ifBlank { "Aegis AI" })
             putExtra(AlarmClock.EXTRA_SKIP_UI, false)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
@@ -118,7 +128,7 @@ object DeviceActionExecutor {
             ?.coerceIn(1, 720) ?: 10
         val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
             putExtra(AlarmClock.EXTRA_LENGTH, minutes * 60)
-            putExtra(AlarmClock.EXTRA_MESSAGE, label.ifBlank { "Aria Focus" })
+            putExtra(AlarmClock.EXTRA_MESSAGE, label.ifBlank { "Aegis Focus" })
             putExtra(AlarmClock.EXTRA_SKIP_UI, false)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
@@ -205,7 +215,75 @@ object DeviceActionExecutor {
     fun openNotificationAccessSettings(context: Context, isBn: Boolean): String =
         openSettings(context, "notification", isBn)
 
+    fun openAccessibilitySettings(context: Context, isBn: Boolean): String {
+        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            context.startActivity(intent)
+            if (isBn) "অ্যাক্সেসিবিলিটি সেটিংস খোলা হয়েছে।" else "Accessibility settings opened."
+        } catch (_: ActivityNotFoundException) {
+            openSettings(context, "", isBn)
+        }
+    }
+
     fun openAppSettings(context: Context, isBn: Boolean): String = openSettings(context, "app", isBn)
+
+    fun dialPhoneNumber(context: Context, rawNumber: String, isBn: Boolean): String {
+        val cleaned = rawNumber.trim().replace(Regex("[^0-9+*#]"), "")
+        val uri = if (cleaned.isNotEmpty()) Uri.parse("tel:${Uri.encode(cleaned)}") else Uri.parse("tel:")
+        val intent = Intent(Intent.ACTION_DIAL, uri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            context.startActivity(intent)
+            if (isBn) "ডায়ালার খোলা হয়েছে।" else "Phone dialer opened."
+        } catch (_: ActivityNotFoundException) {
+            if (isBn) "এই ডিভাইসে ডায়ালার অ্যাপ পাওয়া যায়নি।" else "No phone dialer found on this device."
+        }
+    }
+
+    fun composeSms(context: Context, rawNumber: String, messageBody: String, isBn: Boolean): String {
+        val cleaned = rawNumber.trim().replace(Regex("[^0-9+*#]"), "")
+        val uri = Uri.parse("smsto:${Uri.encode(cleaned)}")
+        val intent = Intent(Intent.ACTION_SENDTO, uri).apply {
+            if (messageBody.isNotBlank()) {
+                putExtra("sms_body", messageBody.trim().take(1000))
+            }
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            context.startActivity(intent)
+            if (isBn) "মেসেজ ড্রাফট খোলা হয়েছে।" else "SMS composer opened."
+        } catch (_: ActivityNotFoundException) {
+            if (isBn) "এই ডিভাইসে SMS অ্যাপ পাওয়া যায়নি।" else "No messaging app found on this device."
+        }
+    }
+
+    fun insertCalendarEvent(
+        context: Context,
+        title: String,
+        description: String,
+        startMillis: Long,
+        isBn: Boolean,
+    ): String {
+        val intent = Intent(Intent.ACTION_INSERT).apply {
+            data = CalendarContract.Events.CONTENT_URI
+            putExtra(CalendarContract.Events.TITLE, title.trim().ifBlank { "Aegis AI Event" }.take(140))
+            if (description.isNotBlank()) {
+                putExtra(CalendarContract.Events.DESCRIPTION, description.trim().take(800))
+            }
+            putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, startMillis)
+            putExtra(CalendarContract.EXTRA_EVENT_END_TIME, startMillis + 3_600_000L)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            context.startActivity(intent)
+            if (isBn) "ক্যালেন্ডার ইভেন্ট ড্রাফট খোলা হয়েছে।" else "Calendar event composer opened."
+        } catch (_: ActivityNotFoundException) {
+            if (isBn) "কোনো ক্যালেন্ডার অ্যাপ পাওয়া যায়নি।" else "No calendar app found on this device."
+        }
+    }
 
     fun openCalculator(context: Context, isBn: Boolean): String {
         val categoryIntent = Intent(Intent.ACTION_MAIN).apply {

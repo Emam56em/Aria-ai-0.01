@@ -40,13 +40,10 @@ class AriaParserUnitTest {
     }
 
     @Test
-    fun extractWakeWordCommand_supportsEnglishAndBengali() {
-        assertEquals("", ActionDirectiveParser.extractWakeWordCommand("Hello Aria"))
-        assertEquals("turn on flashlight", ActionDirectiveParser.extractWakeWordCommand("Hey Aria, turn on flashlight"))
-        assertEquals("open maps", ActionDirectiveParser.extractWakeWordCommand("Aria open maps"))
-        assertEquals("", ActionDirectiveParser.extractWakeWordCommand("হ্যালো আরিয়া"))
-        assertEquals("আজকের আবহাওয়া বলো", ActionDirectiveParser.extractWakeWordCommand("হ্যালো আরিয়া, আজকের আবহাওয়া বলো"))
-        assertNull(ActionDirectiveParser.extractWakeWordCommand("random background conversation"))
+    fun parseFinal_ignoresEmptyOrInvalidDirectiveTags() {
+        val plain = ActionDirectiveParser.parseFinal("নমস্কার, আমি সাহায্য করতে প্রস্তুত।")
+        assertEquals("নমস্কার, আমি সাহায্য করতে প্রস্তুত।", plain.displayText)
+        assertNull(plain.directive)
     }
 
     @Test
@@ -54,5 +51,15 @@ class AriaParserUnitTest {
         val raw = "**হ্যালো** `code` বন্ধু\n```kotlin\nval x = 1\n```\n- প্রথম পয়েন্ট"
         val cleaned = ActionDirectiveParser.cleanForSpeech(raw)
         assertEquals("হ্যালো code বন্ধু প্রথম পয়েন্ট", cleaned)
+    }
+
+    @Test
+    fun voiceProfile_migratesLegacyToSoftFemaleDefaults() {
+        assertEquals(com.example.model.VoiceProfile.SULAFAT, com.example.model.VoiceProfile.fromApiName("Kore"))
+        assertEquals(com.example.model.VoiceProfile.DESPINA, com.example.model.VoiceProfile.fromApiName("Vindemiatrix"))
+        assertEquals(com.example.model.VoiceProfile.LEDA, com.example.model.VoiceProfile.fromApiName("Leda"))
+        assertEquals(com.example.model.MemoryCategory.WORK_STYLE, com.example.model.MemoryCategory.fromWire("WORK_STYLE"))
+        assertEquals(com.example.model.MemoryCategory.ROUTINE, com.example.model.MemoryCategory.fromWire("ROUTINE"))
+        assertEquals(com.example.model.MemoryCategory.DISLIKE, com.example.model.MemoryCategory.fromWire("DISLIKE"))
     }
 }

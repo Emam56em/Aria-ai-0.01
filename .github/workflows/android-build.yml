@@ -23,7 +23,12 @@ jobs:
           cache: gradle
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
+        with:
+          packages: |
+            platform-tools
+            platforms;android-36.1
+            build-tools;36.0.0
 
       - name: Grant Gradle wrapper execute permission
         if: hashFiles('gradlew') != ''
@@ -32,12 +37,20 @@ jobs:
       - name: Run JVM & Robolectric unit tests (including Room v1->v2 migration)
         run: ./gradlew :app:testDebugUnitTest --stacktrace
 
-      - name: Decode release keystore (when secret is configured)
+      - name: Run Android Lint
+        run: ./gradlew :app:lintDebug --stacktrace
+
+      - name: Verify Release Kotlin compilation (ProGuard/R8 & release source compatibility)
+        run: ./gradlew :app:compileReleaseKotlin --stacktrace
+
+      - name: Check release signing secrets availability
         id: keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -n "$STORE_PASSWORD" ] && [ -n "$KEY_PASSWORD" ]; then
             echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/upload-keystore.jks"
             echo "path=$RUNNER_TEMP/upload-keystore.jks" >> "$GITHUB_OUTPUT"
             echo "available=true" >> "$GITHUB_OUTPUT"
@@ -59,9 +72,13 @@ jobs:
           APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
           test -s "$APK"
           ls -lh "$APK"
-          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
-          "$BUILD_TOOLS/aapt2" dump badging "$APK" | grep -E "package:|application-label:"
-          "$BUILD_TOOLS/apksigner" verify --verbose "$APK"
+          stat -c "APK bytes: %s" "$APK"
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          BUILD_TOOLS=$(ls -d "$SDK_ROOT"/build-tools/* | sort -V | tail -n 1)
+          BADGING=$("$BUILD_TOOLS/aapt2" dump badging "$APK")
+          echo "$BADGING" | grep -E "package:|application-label:|sdkVersion"
+          echo "$BADGING" | grep -q "package: name='com.aistudio.aegisai.vkrxmq'"
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK"
 
       - name: Upload SIGNED release APK artifact
         if: steps.keystore.outputs.available == 'true'
@@ -81,9 +98,13 @@ jobs:
           APK=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
           test -s "$APK"
           ls -lh "$APK"
-          BUILD_TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
-          "$BUILD_TOOLS/aapt2" dump badging "$APK" | grep -E "package:|application-label:"
-          "$BUILD_TOOLS/apksigner" verify --verbose "$APK"
+          stat -c "APK bytes: %s" "$APK"
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          BUILD_TOOLS=$(ls -d "$SDK_ROOT"/build-tools/* | sort -V | tail -n 1)
+          BADGING=$("$BUILD_TOOLS/aapt2" dump badging "$APK")
+          echo "$BADGING" | grep -E "package:|application-label:|sdkVersion"
+          echo "$BADGING" | grep -q "package: name='com.aistudio.aegisai.vkrxmq'"
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK"
 
       - name: Upload DEBUG APK artifact (clearly labeled — not signed for Play release)
         if: steps.keystore.outputs.available != 'true'

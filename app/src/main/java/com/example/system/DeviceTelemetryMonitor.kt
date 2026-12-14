@@ -9,6 +9,7 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import android.os.Build
@@ -33,6 +34,7 @@ class DeviceTelemetryMonitor(private val context: Context) {
         var latestLux: Float? = null
         val sensorManager = appContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         val lightSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_LIGHT)
+        val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
 
         val listener = object : SensorEventListener {
             override fun onSensorChanged(event: SensorEvent) {
@@ -48,6 +50,26 @@ class DeviceTelemetryMonitor(private val context: Context) {
             sensorManager.registerListener(listener, lightSensor, SensorManager.SENSOR_DELAY_NORMAL)
         }
 
+        val networkCallback = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && cm != null) {
+            object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    trySend(readSnapshot(latestLux))
+                }
+
+                override fun onLost(network: Network) {
+                    trySend(readSnapshot(latestLux))
+                }
+
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    trySend(readSnapshot(latestLux))
+                }
+            }.also { cb ->
+                runCatching { cm.registerDefaultNetworkCallback(cb) }
+            }
+        } else {
+            null
+        }
+
         val ticker = launch {
             while (isActive) {
                 trySend(readSnapshot(latestLux))
@@ -59,6 +81,9 @@ class DeviceTelemetryMonitor(private val context: Context) {
             ticker.cancel()
             if (lightSensor != null) {
                 sensorManager.unregisterListener(listener)
+            }
+            if (networkCallback != null && cm != null) {
+                runCatching { cm.unregisterNetworkCallback(networkCallback) }
             }
         }
     }

@@ -109,6 +109,7 @@ class AriaVoiceForegroundService : Service() {
             }
             ACTION_PAUSE -> {
                 _mode.value = VoiceServiceMode.PAUSED
+                ensureChannel()
                 updateNotification()
             }
             ACTION_RESUME, ACTION_START, null -> {
@@ -155,10 +156,10 @@ class AriaVoiceForegroundService : Service() {
             if (existing == null) {
                 val channel = NotificationChannel(
                     CHANNEL_ID,
-                    "Aria Live Voice",
+                    "Aegis Live Voice",
                     NotificationManager.IMPORTANCE_LOW,
                 ).apply {
-                    description = "Active while Aria AI continuous microphone listening is turned on."
+                    description = "Active while Aegis AI user-initiated voice conversation is running."
                     setShowBadge(false)
                 }
                 nm.createNotificationChannel(channel)
@@ -184,7 +185,7 @@ class AriaVoiceForegroundService : Service() {
         )
 
         val currentMode = _mode.value
-        val title = if (isBengali) "Aria AI লাইভ ভয়েস" else "Aria AI Live Voice"
+        val title = if (isBengali) "Aegis AI লাইভ ভয়েস" else "Aegis AI Live Voice"
         val body = statusOverride?.takeIf { it.isNotBlank() } ?: when (currentMode) {
             VoiceServiceMode.LISTENING -> if (isBengali) {
                 "সক্রিয়ভাবে শুনছি — সাময়িক বিরতি বা বন্ধ করতে নিচে ট্যাপ করুন।"
@@ -205,12 +206,13 @@ class AriaVoiceForegroundService : Service() {
         } else {
             if (isBengali) "বিরতি" else "Pause"
         }
-        val togglePending = serviceActionPendingIntent(toggleAction, 101)
+        val toggleReqCode = if (currentMode == VoiceServiceMode.PAUSED) 103 else 101
+        val togglePending = serviceActionPendingIntent(toggleAction, toggleReqCode)
         val stopPending = serviceActionPendingIntent(ACTION_STOP, 102)
         val stopLabel = if (isBengali) "বন্ধ করুন" else "Stop"
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_aria_mic)
             .setContentTitle(title)
             .setContentText(body)
             .setOngoing(true)
